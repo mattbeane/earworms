@@ -1,3 +1,4 @@
+import { geometry, nearest, place, shifted } from './placement.js';
 import * as sound from './audio.js';
 import { parseLine, name, applyWords } from './line.js';
 const $ = (id) => document.getElementById(id),
@@ -83,9 +84,11 @@ function updateMenus() {
   choices('template', [...entries, [-1, 'Free rhythm']], $('template').value);
 }
 function paint(data) {
+  hidePreview();
   ({ revision, score } = data);
   $('staff').innerHTML = data.svg;
-  if (!score.parts.length) $('staff').textContent = 'Sing or write your first part.';
+  if (!score.parts.length)
+    $('staff').textContent = 'Record a part or choose Write to add a blank staff.';
   $('title').textContent = score.title;
   document.title = score.title + ' · Earworms';
   $('meta').textContent =
@@ -102,7 +105,10 @@ function paint(data) {
   paintParts();
   inspect();
   const width = $('staff').querySelector('svg')?.viewBox.baseVal.width || 0;
-  $('staff').style.setProperty('--staffwidth', Math.max(268, Math.round(width * 0.33)) + 'px');
+  $('staff').style.setProperty(
+    '--staffwidth',
+    Math.max(268, Math.round(width * (matchMedia('(max-width:600px)').matches ? 0.43 : 0.52))) + 'px',
+  );
   requestAnimationFrame(lineUp);
   lastTick = -1;
 }
@@ -201,7 +207,23 @@ function paintParts() {
       };
       controls.append(b);
     }
-    track.append(title, controls);
+    const clef = el('select', { className: 'clef-select', title: 'Change clef without transposing' });
+    clef.setAttribute('aria-label', 'Clef for ' + p.name);
+    const resolved = all('#staff .staff')[i]?.dataset.clef;
+    for (const value of ['auto', 'treble', 'bass', 'alto', 'tenor']) {
+      const label = value[0].toUpperCase() + value.slice(1);
+      clef.add(
+        new Option(
+          value === 'auto' && resolved && !matchMedia('(max-width:600px)').matches
+            ? 'Auto · ' + resolved
+            : label,
+          value,
+        ),
+      );
+    }
+    clef.value = p.clef || 'auto';
+    clef.onchange = () => edit((s) => (s.parts[i].clef = clef.value));
+    track.append(title, controls, clef);
     $('parts').append(track);
   });
 }
@@ -217,41 +239,29 @@ new ResizeObserver(lineUp).observe($('surface'));
 const current = () => (selection ? score.parts[selection.p]?.notes[selection.i] : null);
 function inspect() {
   const n = current();
-  const valid = selection && score.parts[selection.p] && (n || selection.i === -1);
-  if (!valid) selection = null;
+  if (!n) selection = null;
   all('.sel').forEach((e) => e.classList.remove('sel'));
-  if (valid)
-    all('[data-part="' + selection.p + '"][data-index="' + selection.i + '"]')
-      .filter((e) => n || +e.dataset.start === selection.x)
-      .forEach((e) => e.classList.add('sel'));
-  $('selection').textContent = valid
-    ? score.parts[selection.p].name + '  /  ' + (n ? 'Note ' + (selection.i + 1) : 'Rest')
+  if (n)
+    all('[data-part="' + selection.p + '"][data-index="' + selection.i + '"]').forEach((e) =>
+      e.classList.add('sel'),
+    );
+  $('selection').textContent = n
+    ? score.parts[selection.p].name + '  /  Note ' + (selection.i + 1)
     : 'Select a note to edit';
-  document.querySelector('.controls:not(.rest)').hidden = valid && !n;
-  document.querySelector('.controls.rest').hidden = !valid || !!n;
-  all('#inspector button,#inspector input,#inspector select').forEach((b) => (b.disabled = !valid));
+  all('#inspector button,#inspector input,#inspector select').forEach((b) => (b.disabled = !n));
   $('lyric').value = n?.word || '';
   $('pitch').value = n ? name(n.pitch) : '–';
-  const notes = valid ? score.parts[selection.p].notes : [],
+  const notes = n ? score.parts[selection.p].notes : [],
     i = selection?.i;
-  const prev = notes[i - 1],
-    from = prev ? prev.start + prev.length : 0,
-    to = notes[i + 1]?.start ?? 16;
+  const to = notes[i + 1]?.start ?? 16;
   choices(
     'start',
-    n ? beats.map((b, j) => [j, b]).filter(([j]) => j >= from && j + n.length <= to) : [['', '–']],
+    n ? beats.map((b, j) => [j, b]).filter(([j]) => place(notes, i, j, n.length)) : [['', '–']],
     n?.start,
   );
   choices(
     'length',
-    n
-      ? Array.from({ length: to - n.start }, (_, j) => [
-          j + 1,
-          { 1: '1/16', 2: '1/8', 3: '3/16', 4: '1/4', 6: '3/8', 8: '1/2', 12: '3/4', 16: '1 bar' }[
-            j + 1
-          ] || j + 1 + '/16',
-        ])
-      : [['', '–']],
+    n ? Array.from({ length: to - n.start }, (_, j) => [j + 1, duration(j + 1)]) : [['', '–']],
     n?.length,
   );
 }
@@ -272,79 +282,188 @@ $('lyric').onchange = () => {
 $('lyric').onkeydown = (e) => {
   if (e.key === 'Enter') e.target.blur();
 };
-for (const key of ['length', 'start']) $(key).onchange = () => edit((_, n) => (n[key] = +$(key).value));
+$('length').onchange = () => edit((_, n) => (n.length = +$('length').value));
+$('start').onchange = () => move(+$('start').value);
 $('remove').onclick = () => edit((s) => s.parts[selection.p].notes.splice(selection.i, 1), null);
-$('insert').onclick = () => {
-  const { p, x, len } = selection;
-  const a = score.parts[p].notes,
-    i = a.filter((n) => n.start < x).length;
-  edit(
-    (s) =>
-      s.parts[p].notes.splice(i, 0, {
-        start: x,
-        length: Math.min(2, len),
-        pitch: a[i - 1]?.pitch ?? a[i]?.pitch ?? 60,
-        word: '',
-      }),
-    { p, i },
+
+function duration(length) {
+  return (
+    { 1: '1/16', 2: '1/8', 4: '1/4', 6: '3/8', 8: '1/2', 12: '3/4', 16: '1 bar' }[length] ||
+    length + '/16'
   );
-};
+}
+
+function move(start) {
+  const { p, i } = selection;
+  const target = place(score.parts[p].notes, i, start, current().length);
+  if (!target) {
+    msg(
+      start < 0 || start > 15
+        ? 'That would leave the bar.'
+        : 'That spot is taken. Choose an open beat or shorten the preceding note.',
+    );
+    inspect();
+    return;
+  }
+  if (start === current().start) return;
+  edit(
+    (s) => {
+      const notes = s.parts[p].notes;
+      const [note] = notes.splice(i, 1);
+      notes.splice(target.at, 0, { ...note, start, length: target.length });
+    },
+    { p, i: target.at },
+  );
+}
+
 const bubble = el('div', { id: 'bubble', hidden: true });
-document.body.append(bubble);
+const marker = el('div', { id: 'marker', hidden: true });
+document.body.append(bubble, marker);
+function hidePreview() {
+  bubble.hidden = marker.hidden = true;
+}
+function preview(grid, start, pitch, target) {
+  const x = grid.ticks[start],
+    y = grid.yAt(pitch);
+  marker.hidden = bubble.hidden = false;
+  marker.classList.toggle('blocked', !target);
+  marker.style.left = x + 'px';
+  marker.style.top = y + 'px';
+  marker.style.fontSize = grid.gap + 'px';
+  bubble.textContent =
+    beats[start] + ' · ' + (target ? name(pitch) + ' · ' + duration(target.length) : 'Occupied');
+  bubble.style.left =
+    Math.max(4, Math.min(innerWidth - bubble.offsetWidth - 4, x - bubble.offsetWidth / 2)) + 'px';
+  bubble.style.top = Math.max(4, Math.min(y, grid.top) - 38) + 'px';
+}
+
+// SVG whitespace belongs to the outer SVG. Choose the nearest staff, never
+// a different voice just because its ledger lines reach into this space.
+function insertion(e) {
+  if (e.target.closest('.note,.clef,.meterSig,.barLine,.tie')) return;
+  const rest = e.target.closest('.rest');
+  const staves = all('#staff .staff');
+  if (!staves.length) return;
+  const staff =
+    rest?.closest('.staff') ||
+    staves.reduce((best, s) => {
+      const d = (node) =>
+        Math.abs(node.querySelectorAll(':scope > path')[2].getBoundingClientRect().top - e.clientY);
+      return d(s) < d(best) ? s : best;
+    });
+  const p = staves.indexOf(staff),
+    grid = geometry(staff);
+  if (
+    !rest &&
+    (Math.abs(e.clientY - grid.center) > 4.5 * grid.gap ||
+      e.clientX < grid.ticks[0] - grid.gap ||
+      e.clientX > grid.ticks[16] + grid.gap)
+  )
+    return;
+  const start = rest ? +rest.dataset.start : nearest(grid.ticks, e.clientX);
+  const target = place(score.parts[p].notes, -1, start, +$('entry').value);
+  return { p, grid, start, pitch: grid.pitchAt(e.clientY), target };
+}
+
+function addNote({ p, start, pitch, target }) {
+  if (!target) {
+    msg('That spot is taken. Click a rest or empty time in this voice.');
+    return;
+  }
+  sound.unlock().then(() => sound.ping(pitch));
+  edit((s) => s.parts[p].notes.splice(target.at, 0, { pitch, start, length: target.length, word: '' }), {
+    p,
+    i: target.at,
+  });
+}
+
 $('staff').onpointerdown = (e) => {
-  if (e.button !== 0 || writing || busy) return;
-  const g = e.target.closest('[data-part]');
-  if (!g) return;
+  if (e.button !== 0 || !e.isPrimary || writing || busy || drag) return;
+  const staff = e.target.closest('.staff');
+  if (e.target.closest('.clef')) {
+    const picker = all('.clef-select')[all('#staff .staff').indexOf(staff)];
+    picker.focus();
+    picker.showPicker?.();
+    return;
+  }
+  const g = e.target.closest('.note');
+  const insert = g ? null : insertion(e);
+  if (!g && !insert) return;
   e.preventDefault();
   document.activeElement.blur();
+  hidePreview();
   if (writing) return;
-  selection = { p: +g.dataset.part, i: +g.dataset.index, x: +g.dataset.start, len: +g.dataset.length };
-  inspect();
-  const n = current();
-  if (!n) return;
-  const pitch = n.pitch;
-  sound.unlock().then(() => {
-    if (!running) sound.ping(pitch);
-  });
-  drag = { node: g, y: e.clientY, pitch, step: 0, id: e.pointerId };
+  msg();
+  const origin = { x: e.clientX, y: e.clientY, id: e.pointerId };
+  if (g) {
+    selection = { p: +g.dataset.part, i: +g.dataset.index };
+    inspect();
+    const { pitch, start } = current();
+    sound.unlock().then(() => {
+      if (!running) sound.ping(pitch);
+    });
+    drag = { ...origin, grid: geometry(staff), pitch, start };
+  } else {
+    drag = { ...origin, insert };
+  }
   $('staff').setPointerCapture(e.pointerId);
 };
+
 $('staff').onpointermove = (e) => {
-  if (!drag || drag.id !== e.pointerId) return;
-  const step = Math.min(
-    96 - drag.pitch,
-    Math.max(24 - drag.pitch, Math.round((drag.y - e.clientY) / 9)),
-  );
-  if (drag.step !== step) {
-    drag.step = step;
-    const val = drag.pitch + step;
-    bubble.textContent = name(val);
-    bubble.hidden = false;
-    $('pitch').value = name(val);
-    sound.ping(val);
-    for (const g of all('.sel .notehead')) {
-      g.style.transform = 'translateY(' + -step * 62 + 'px)';
-      g.classList.add('dragging');
-    }
+  if (!drag) {
+    if (busy || writing || e.pointerType === 'touch') return hidePreview();
+    const pos = insertion(e);
+    if (pos?.target) preview(pos.grid, pos.start, pos.pitch, pos.target);
+    else hidePreview();
+    return;
   }
-  bubble.style.left = e.clientX + 12 + 'px';
-  bubble.style.top = e.clientY - 32 + 'px';
+  if (drag.id !== e.pointerId) return;
+  const dx = e.clientX - drag.x,
+    dy = drag.y - e.clientY;
+  if (!drag.axis && Math.max(Math.abs(dx), Math.abs(dy)) < 5) return;
+  if (drag.insert) return cancelDrag();
+  // The first deliberate movement chooses the axis, so a timing edit never retunes a note.
+  drag.axis ||= Math.abs(dx) > Math.abs(dy) ? 'time' : 'pitch';
+  const n = current(),
+    grid = drag.grid;
+  if (drag.axis === 'time') {
+    drag.start = shifted(grid.ticks, n.start, dx);
+    const target = place(score.parts[selection.p].notes, selection.i, drag.start, n.length);
+    preview(grid, drag.start, n.pitch, target);
+  } else {
+    const pitch = Math.max(24, Math.min(96, n.pitch + Math.round(dy / 9)));
+    if (pitch !== drag.pitch) sound.ping(pitch);
+    drag.pitch = pitch;
+    $('pitch').value = name(pitch);
+    preview(grid, n.start, pitch, n);
+  }
 };
-function endDrag(e) {
-  if (!drag) return;
-  const { step, pitch } = drag;
+function cancelDrag() {
   drag = null;
-  bubble.hidden = true;
-  all('.dragging').forEach((g) => {
-    g.style.transform = '';
-    g.classList.remove('dragging');
-  });
-  if (step && e.type === 'pointerup') edit((_, n) => (n.pitch = pitch + step));
-  else inspect();
+  hidePreview();
+  inspect();
 }
-$('staff').onpointerup = endDrag;
-$('staff').onpointercancel = endDrag;
-$('staff').onlostpointercapture = endDrag;
+$('staff').onpointerup = (e) => {
+  if (drag?.id !== e.pointerId) return;
+  const { insert, axis, start, pitch } = drag;
+  drag = null;
+  hidePreview();
+  if (insert) addNote(insert);
+  else if (axis === 'time') move(start);
+  else if (axis === 'pitch' && pitch !== current().pitch) edit((_, n) => (n.pitch = pitch));
+  else inspect();
+};
+$('staff').onpointercancel = $('staff').onlostpointercapture = (e) => {
+  if (e.pointerId === drag?.id) cancelDrag();
+};
+$('staff').onpointerleave = () => {
+  if (!drag) hidePreview();
+};
+window.addEventListener('scroll', hidePreview, true);
+window.addEventListener('blur', () => {
+  if (drag) cancelDrag();
+  else hidePreview();
+});
 
 let launching = false,
   auditioning = false;
@@ -414,15 +533,18 @@ all('[data-mode]').forEach(
       mode = b.dataset.mode;
       all('[data-mode]').forEach((x) => setPress(x, x === b));
       $('hint').textContent =
-        mode === 'takes'
-          ? 'Drag notes to edit. Voices keeps your recordings intact. Switch to Keys to hear edits.'
-          : 'Drag a note up or down. Select a rest to add a note.';
+        'Click a rest or space to add. Drag sideways for time, up or down for pitch.' +
+        (mode === 'takes' ? ' Hear edits in Keys.' : '');
       if (running) start();
     }),
 );
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && phase) {
     sound.finish(true);
+    return;
+  }
+  if (drag) {
+    if (e.key === 'Escape') cancelDrag();
     return;
   }
   if (!score || busy || writing || e.target.matches('input,select,textarea,[contenteditable]')) return;
@@ -432,6 +554,9 @@ document.addEventListener('keydown', (e) => {
   } else if (e.code === 'Space') {
     e.preventDefault();
     $('play').click();
+  } else if (current() && ['ArrowLeft', 'ArrowRight'].includes(e.key)) {
+    e.preventDefault();
+    move(current().start + (e.key === 'ArrowLeft' ? -1 : 1));
   } else if (current() && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
     e.preventDefault();
     tune((e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 12 : 1));
@@ -553,11 +678,14 @@ async function addPart(notes, audio = null) {
   );
   if (ok) {
     selectTab('rec');
-    $('line').value = '';
-    $('words').value = '';
-    $('staff')
-      .querySelector('[data-part="' + p + '"]')
-      ?.scrollIntoView({ block: 'nearest' });
+    if (notes.length) {
+      $('line').value = '';
+      $('words').value = '';
+    }
+    const staff = all('#staff .staff')[p];
+    const box = staff.getBoundingClientRect();
+    if (box.bottom > innerHeight - 24 || box.top < 24)
+      staff.scrollIntoView({ block: 'center', inline: 'nearest' });
   }
 }
 $('keep').onclick = async () => {
@@ -588,6 +716,7 @@ $('keep').onclick = async () => {
     error(e);
   }
 };
+$('blank').onclick = () => addPart([]).catch(error);
 $('writeAdd').onclick = async () => {
   try {
     const notes = parseLine($('line').value, score.parts, +$('template').value, $('words').value);

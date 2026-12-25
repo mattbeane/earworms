@@ -105,3 +105,31 @@ def test_restrict_client(client):
     assert client.post("/api/capture", headers={"X-Earworms": "wrong"}).status_code == 403
     assert client.get("/api/audio/score.json").status_code == 404
     assert client.get("/.local/score.json").status_code == 404
+
+
+def test_clef_selects_engraving_without_changing_pitch():
+    score = Score(parts=[Part(name=str(i), notes=[single(50)]) for i in range(5)])
+    assert all(p.display_clef() == "bass" for p in score.parts)
+    sound = midi(score)
+    clefs = ["treble", "alto", "tenor", "bass", "auto"]
+    for part, key in zip(score.parts, clefs):
+        part.clef = key
+    assert midi(score) == sound
+    xml = ET.fromstring(score_xml(score))
+    assert [(c.findtext("sign"), c.findtext("line")) for c in xml.iter("clef")] == [
+        ("G", "2"),
+        ("C", "3"),
+        ("C", "4"),
+        ("F", "4"),
+        ("F", "4"),
+    ]
+    staff = ET.fromstring(render(score))
+    assert [g.get("data-clef") for g in staff.iter() if g.get("class") == "staff"] == [
+        "treble",
+        "alto",
+        "tenor",
+        "bass",
+        "bass",
+    ]
+    with pytest.raises(ValidationError):
+        Part(name="x", notes=[], clef="invalid")

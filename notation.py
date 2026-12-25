@@ -4,7 +4,7 @@ import re
 import xml.etree.ElementTree as ET
 from importlib.resources import files
 from io import BytesIO
-from typing import Annotated
+from typing import Annotated, Literal
 
 import mido
 import verovio
@@ -20,10 +20,28 @@ class Note(BaseModel):
     word: Label = ""
 
 
+CLEFS = {
+    "treble": ("G", 2),
+    "alto": ("C", 3),
+    "tenor": ("C", 4),
+    "bass": ("F", 4),
+}
+
+
 class Part(BaseModel):
+    clef: Literal["auto", "treble", "alto", "tenor", "bass"] = "auto"
     name: Label
     audio: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}\.wav$")
     notes: list[Note] = Field(max_length=16)
+
+    def display_clef(self):
+        if self.clef != "auto":
+            return self.clef
+        return (
+            "bass"
+            if not self.notes or sum(n.pitch for n in self.notes) < 58 * len(self.notes)
+            else "treble"
+        )
 
     @model_validator(mode="after")
     def check(self):
@@ -83,10 +101,10 @@ def score_xml(score, preview=False):
         time = sub(attr, "time")
         sub(time, "beats", 4)
         sub(time, "beat-type", 4)
-        bass = not part.notes or sum(n.pitch for n in part.notes) < 58 * len(part.notes)
+        sign, line = CLEFS[part.display_clef()]
         clef = sub(attr, "clef")
-        sub(clef, "sign", "F" if bass else "G")
-        sub(clef, "line", "4" if bass else "2")
+        sub(clef, "sign", sign)
+        sub(clef, "line", line)
         if j == 0 and not preview:
             direction = sub(bar, "direction", placement="above")
             met = sub(sub(direction, "direction-type"), "metronome")
@@ -234,6 +252,9 @@ def render(score):
     if not tk.loadData(score_xml(score, True).decode()):
         raise ValueError("Could not engrave these notes.")
     svg = tk.renderToSVG(1)
+    # Share the resolved clef with hit testing so a click has the same pitch as the engraving.
+    clefs = iter(p.display_clef() for p in score.parts)
+    svg = re.sub(r' class="staff">', lambda _: f' class="staff" data-clef="{next(clefs)}">', svg)
     # The SVG may split one logical note at beat lines. Mark every fragment together.
     matches = list(re.finditer(r'<g [^>]*? class="(?:note|rest)">', svg))
     values = [(j, x, d, i) for j, part in enumerate(score.parts) for x, d, i, *_ in timeline(part)]

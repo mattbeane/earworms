@@ -17,7 +17,13 @@ Open [the score in Chrome](http://127.0.0.1:4177). Leave the server running. The
 
 **Write** accepts typed or dictated pitches with octave numbers, such as `C3 E3 G3`. Choose a part to copy its timing, or choose Free rhythm for eighth notes. In Free rhythm, `C3/4 E3/8` sets individual lengths. You can also request a fixed interval, such as *an octave above the first part*. The parser recognizes unison, semitone, minor or major third, fourth, fifth and octave. Inspect dictated text before applying. It does not interpret arbitrary prose.
 
-**Edit** by dragging noteheads vertically or using the arrow keys. Shift changes octaves. Select a note to change its word, start or length. Select a rest to insert a note. Edit the title and voice names in place. Space toggles playback. Use M to mute and S to solo. Undo and redo apply to this browser session.
+**Edit timing** by dragging left or right. Use ← and → to shift one sixteenth at a time. The preview shows the beat, pitch and resulting length. If the next note or the end of the bar gets in the way, only the note you move gets shorter. You cannot drop a note on an occupied beat. Press Escape to cancel a drag.
+
+**Add notes** by clicking a rest or an open spot on the staff. Choose the duration under **Click to add**. The vertical position sets the pitch. To start from scratch choose **Write → Add a blank staff**.
+
+**Edit pitch** by dragging vertically or pressing ↑ and ↓ for semitones. Hold Shift with those keys to move an octave. Select a note to change its word, start or length. Use the clef menu under each voice to switch between automatic, treble, bass, alto and tenor. Changing clefs preserves pitches and carries over to MusicXML.
+
+Edit the title and voice names in place. Space toggles playback. Use M to mute and S to solo. Undo and redo apply to this browser session.
 
 **Voices** plays original takes and uses keys for written parts. **Keys** plays the current notation, including edits. **Both** lets you compare. Audio takes retain the original pitch and timing. Export MusicXML or MIDI for further editing.
 
@@ -44,9 +50,9 @@ To edit from Codex, read `GET /api/score`, modify the returned score object and 
 uv sync --frozen
 uv run python -m pytest -q
 uv run ruff check .
-node --test tests/line.test.mjs
+npm test
 uv run playwright install chromium
 uv run python tests/browser.py
 ```
 
-The browser test uses a disposable data directory, a simulated microphone and a 220 Hz reference tone. It checks recording, cancellation, track release, take review, adding a third voice, dragging, undo and reload.
+The browser test uses a disposable data directory, a simulated microphone and a 220 Hz reference tone. It checks recording, cancellation, track release, take review, adding a third voice, timing and pitch drags, click entry, clef changes, undo and reload.

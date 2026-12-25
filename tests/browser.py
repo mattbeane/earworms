@@ -15,6 +15,70 @@ from playwright.sync_api import expect, sync_playwright
 from scipy.io import wavfile
 
 
+def center(node):
+    box = node.bounding_box()
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
+def drag_note(page, node, dx, dy):
+    x, y = center(node)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + dx, y + dy, steps=5)
+    expect(page.locator("#marker")).to_be_visible()
+    page.mouse.up()
+    expect(page.locator("#saved")).to_have_text("Saved locally")
+
+
+def test_editor(page, path):
+    def parts():
+        return json.loads((path / "score.json").read_text())["parts"]
+
+    before = parts()
+    head = page.locator('[data-part="1"][data-index="0"] .notehead').first
+    rest = page.locator('[data-part="1"][data-start="4"].rest use').first
+    dx = (center(rest)[0] - center(head)[0]) / 4
+    drag_note(page, head, dx, 2)
+    expect(page.locator("#start")).to_have_value("1")
+    assert parts()[1]["notes"][0] == dict(before[1]["notes"][0], start=1)
+    # A start off the beat splits a quarter across a tie. Moving back reunites it.
+    expect(page.locator('[data-part="1"][data-index="0"]')).to_have_count(2)
+    lead = page.locator('[data-part="1"][data-start="0"].rest use').first
+    drag_note(page, head, center(lead)[0] - center(head)[0], -1)
+    expect(page.locator("#start")).to_have_value("0")
+    assert parts() == before
+    for key, start in [("ArrowRight", "1"), ("ArrowLeft", "0")]:
+        page.keyboard.press(key)
+        expect(page.locator("#start")).to_have_value(start)
+    page.select_option("#entry", "2")
+    rest.click()
+    expect(page.locator("#start")).to_have_value("4")
+    expect(page.locator("#length")).to_have_value("2")
+    added = parts()
+    assert len(added[1]["notes"]) == 2
+    page.keyboard.press("ArrowLeft")
+    expect(page.locator("#msg")).to_contain_text("taken")
+    assert parts() == added
+    page.locator(".clef-select").nth(1).select_option("tenor")
+    expect(page.locator(".staff").nth(1)).to_have_attribute("data-clef", "tenor")
+    assert parts()[1] == dict(added[1], clef="tenor")
+    page.click("[data-tab=write]")
+    page.click("#blank")
+    last = page.locator(".staff").nth(3)
+    expect(last).to_be_visible()
+    # Click the bottom line of the blank bass staff directly under beat two.
+    x, _ = center(page.locator('[data-part="1"][data-start="4"] .notehead'))
+    _, y = center(last.locator(":scope > path").nth(4))
+    page.mouse.click(x, y)
+    expect(page.locator('[data-part="3"][data-start="4"] .notehead')).to_be_visible()
+    assert parts()[3]["notes"] == [{"pitch": 43, "start": 4, "length": 2, "word": ""}]
+    page.click("#undo")
+    expect(last.locator(".notehead")).to_have_count(0)
+    page.reload()
+    expect(page.locator(".clef-select").nth(1)).to_have_value("tenor")
+    assert parts()[1]["notes"] == added[1]["notes"]
+
+
 def exercise(path, url):
     # The browser simulator reads only a reference tone, never a hardware mic.
     clock = np.arange(48000 * 12) / 48000
@@ -66,13 +130,7 @@ def exercise(path, url):
         page.click("#keep")
         page.wait_for_selector('[data-part="2"]')
         assert page.locator(".track").count() == 3
-        box = page.locator(".notehead").first.bounding_box()
-        x = box["x"] + box["width"] / 2
-        y = box["y"] + box["height"] / 2
-        page.mouse.move(x, y)
-        page.mouse.down()
-        page.mouse.move(x, y - 18, steps=3)
-        page.mouse.up()
+        drag_note(page, page.locator(".notehead").first, 0, -18)
         expect(page.locator("#pitch")).to_have_text("B3")
         expect(page.locator("#saved")).to_have_text("Saved locally")
         page.click("#undo")
@@ -81,6 +139,7 @@ def exercise(path, url):
         page.wait_for_selector('[data-part="2"]')
         assert page.locator("#pitch").text_content() == "A3"
         assert len(json.loads((path / "score.json").read_text())["parts"]) == 3
+        test_editor(page, path)
         page.set_viewport_size({"width": 390, "height": 780})
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
         assert not errors, errors

@@ -344,11 +344,34 @@ aside {
   height: auto;
 }
 #staff .note {
-  cursor: ns-resize;
+  cursor: move;
   touch-action: none;
 }
+#staff .staff,
 #staff .rest {
+  cursor: crosshair;
+}
+#staff .clef {
   cursor: pointer;
+  pointer-events: bounding-box;
+}
+#staff .clef:hover {
+  fill: var(--green);
+  color: var(--green);
+}
+.track .clef-select {
+  font-size: 12px;
+  border: 0;
+  color: var(--green);
+  height: 23px;
+  padding: 1px 0;
+  margin: 4px 0 0;
+  background: transparent;
+  width: 94px;
+  font-weight: 600;
+}
+.track .clef-select:hover {
+  background: var(--teal);
 }
 #staff .note:hover,
 #staff .rest:hover,
@@ -372,8 +395,19 @@ aside {
 #staff .rest use {
   pointer-events: bounding-box;
 }
-#staff .dragging {
-  opacity: 0.75;
+#marker {
+  position: fixed;
+  width: 1.34em;
+  height: 0.96em;
+  background: var(--green);
+  box-shadow: 0 0 0 2px white;
+  pointer-events: none;
+  transform: translate(-50%, -50%) rotate(-18deg);
+  border-radius: 50%;
+  z-index: 4;
+}
+#marker.blocked {
+  background: var(--red);
 }
 #bubble {
   position: fixed;
@@ -387,11 +421,31 @@ aside {
     monospace;
   z-index: 5;
 }
+.editbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin: 8px 23px 16px;
+}
+.editbar label {
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.editbar select {
+  width: auto;
+  padding: 3px 6px;
+  font-size: 13px;
+  height: 30px;
+}
 .hint {
-  text-align: center;
+  text-align: right;
   color: var(--soft);
   font-size: 13px;
-  margin: 8px 12px 20px;
 }
 #inspector {
   border-top: 1px solid var(--line);
@@ -705,9 +759,21 @@ body.busy header {
   #inspector {
     padding: 12px 14px 18px;
   }
+  .track .clef-select {
+    width: 61px;
+    margin-top: 2px;
+    height: 19px;
+    font-size: 11px;
+  }
+  .editbar {
+    align-items: start;
+    flex-direction: column;
+    gap: 6px;
+    margin: 10px 14px;
+  }
   .hint {
     font-size: 12px;
-    margin: 10px 14px;
+    text-align: left;
   }
   footer {
     flex-wrap: wrap;

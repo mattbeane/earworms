@@ -116,7 +116,20 @@
             <div id="parts"></div>
             <div id="scroll"><div id="staff" aria-label="Editable score"></div></div>
           </div>
-          <div class="hint" id="hint">Drag a note up or down. Select a rest to add a note.</div>
+          <div class="editbar">
+            <label
+              >Click to add
+              <select id="entry" aria-label="Length for new notes">
+                <option value="1">1/16</option>
+                <option value="2">1/8</option>
+                <option value="4">1/4</option>
+                <option value="8">1/2</option>
+              </select></label
+            >
+            <div class="hint" id="hint">
+              Click a rest or empty staff. Drag sideways for timing, up or down for pitch.
+            </div>
+          </div>
           <div id="inspector">
             <span id="selection" class="label">Select a note</span>
             <div class="controls">
@@ -131,9 +144,6 @@
               <label>Start<select id="start"></select></label>
               <label>Length<select id="length"></select></label>
               <button class="flat" id="remove">Delete</button>
-            </div>
-            <div class="controls rest" hidden>
-              <button id="insert" class="primary">Add note here</button>
             </div>
           </div>
         </section>
@@ -174,6 +184,7 @@
               ><input type="text" id="words" placeholder="One syllable per note"
             /></label>
             <button id="writeAdd" class="primary">Add written part</button>
+            <button id="blank" class="flat">+ Add a blank staff</button>
             <p>
               Use note names with octaves, or try “an octave above the first part”. For free rhythm use
               eighth notes, or specify lengths like E3/4 F3/8.
@@ -201,7 +212,9 @@
         </aside>
       </div>
       <footer>
-        <span>Space to play &nbsp; · &nbsp; ↑ ↓ to tune &nbsp; · &nbsp; ⌘Z to undo</span
+        <span
+          >Space to play &nbsp; · &nbsp; ← → to shift &nbsp; · &nbsp; ↑ ↓ to tune &nbsp; · &nbsp; ⌘Z to
+          undo</span
         ><span>Recordings stay on this device</span>
       </footer>
     </main>
