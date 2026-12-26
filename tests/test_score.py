@@ -11,8 +11,9 @@ from pydantic import ValidationError
 from scipy.io import wavfile
 
 import server
+from listen import Sung, spoken_vowels, syllables
 from notation import BAR, Clip, Note, Part, Score, Section, midi, render, score_xml, timeline
-from vocals import RATE, draft, on_grid
+from vocals import RATE, draft, find_twins, on_grid, spoken
 
 
 def single(pitch=60, start=0, length=4, word="tone"):
@@ -237,7 +238,7 @@ def test_import_drafts_a_song_and_keeps_the_recording(client, tmp_path):
 
 
 def test_pickup_puts_the_first_full_bar_after_it():
-    notes = [(0.5 + i * 0.5, 0.95 + i * 0.5, 60) for i in range(9)]
+    notes = [Sung(0.5 + i * 0.5, 0.95 + i * 0.5, 60) for i in range(9)]
     _, _, _, placed = on_grid(notes, 120, pickup=4)
     assert [n.start for n in placed[:3]] == [BAR - 4, BAR, BAR + 4]
 
@@ -275,3 +276,72 @@ def test_takes_are_as_long_as_the_song(client):
         (2, [0, 16]),
         (2, [0, 16]),
     ]
+
+
+def test_syllables():
+    split = lambda word: [text for text, _ in syllables(word)]
+    assert split("report") == ["re-", "port"]
+    assert len(split("reality")) == 4
+    assert split("edge") == ["edge"]
+    assert len(split("everything")) == 3
+    assert split("Don’t") == ["Don’t"]
+    # One no dictionary has.
+    assert split("poury") == ["pou-", "ry"]
+    assert spoken_vowels("shh") == [0]
+    assert spoken("It's hot (humming) *singing* [Music] nuh-uh, 9") == ["It's", "hot", "nuh", "uh"]
+
+
+# When each syllable starts in two real recordings, and where it belongs.
+COUCH = [0.08, 0.40, 0.68, 0.92, 1.14]
+REPORT = [
+    [0.06, 0.38, 0.56, 0.70, 1.04, 2.02, 2.20, 2.32, 2.70],
+    [5.36, 5.68, 5.86, 6.00, 6.36, 7.30, 7.46, 7.60, 7.98],
+    [10.56, 10.84, 11.02, 11.16, 11.52, 12.44, 12.62, 12.76, 13.14],
+]
+
+
+def test_tempo_of_a_short_line():
+    notes = [Sung(a, a + 0.1, 57, w) for a, w in zip(COUCH, ["Don't", "shit", "on", "the", "couch"])]
+    bpm, _, _, placed = on_grid(notes)
+    assert bpm == pytest.approx(102, abs=3)
+    assert [n.start for n in placed] == [0, 2, 4, 6, 7]
+
+
+def test_a_line_sung_again_keeps_its_rhythm():
+    words = ["It's", "just", "a", "re-", "port", "from", "the", "edge", "of"]
+    notes = [Sung(a, a + 0.08, 57, w) for line in REPORT for a, w in zip(line, words)]
+    assert find_twins(notes) == {i: i - 9 if i < 18 else i - 18 for i in range(9, 27)}
+    bpm, _, _, placed = on_grid(notes)
+    assert bpm == pytest.approx(91.4, abs=1)
+    starts = [n.start for n in placed]
+    assert starts[9:18] == [s + 32 for s in starts[:9]]
+    assert starts[18:] == [s + 64 for s in starts[:9]]
+
+
+def test_syllables_are_engraved_as_one_word():
+    notes = [single(60, i * 4, 4, w) for i, w in enumerate(["re-", "a-", "ty", "bites"])]
+    xml = ET.fromstring(score_xml(Score(parts=[Part(name="A", notes=notes)])))
+    lyrics = [(e.findtext("syllabic"), e.findtext("text")) for e in xml.iter("lyric")]
+    assert lyrics == [("begin", "re"), ("middle", "a"), ("end", "ty"), ("single", "bites")]
+
+
+LOCAL = server.ROOT / ".local"
+TAKE = LOCAL / "original.wav"
+
+
+@pytest.mark.skipif(
+    not (TAKE.is_file() and (LOCAL / "aligner.pt").is_file()),
+    reason="needs a recording and the models, which stay on the singer's machine",
+)
+def test_hears_a_real_recording():
+    """Two lines sung an octave apart, against the notes of the first score, kept in as-sung.json."""
+    from vocals import decode, sung
+
+    notes = sung(
+        decode(TAKE.read_bytes()),
+        "Don't shit on the couch. Don't shit on the couch.",
+        LOCAL / "aligner.pt",
+    )
+    heard = [(n.word, n.pitch) for n in notes if n.word]
+    words = ["Don't", "shit", "on", "the", "couch"]
+    assert heard == list(zip(words * 2, [44, 45, 44, 44, 42, 38, 40, 39, 39, 37]))

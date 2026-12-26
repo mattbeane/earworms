@@ -23,22 +23,25 @@ from starlette.concurrency import run_in_threadpool
 from notation import BARS_MAX, Clip, Label, Part, Score, midi, render, score_xml
 from vocals import (
     RATE,
-    assign_words,
+    comes_round,
     decode,
     draft,
     from_downbeat,
     on_grid,
-    place_words,
     recognize,
     save_wav,
     sung,
-    timed_words,
 )
 
 ROOT = Path(__file__).resolve().parent
 HOME = Path(os.getenv("EARWORMS_DATA", ROOT / ".local")).resolve()
 HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
-MODEL = HOME / "whisper.bin"
+# The larger speech model hears singing better, when it's there. The aligner finds where each syllable is sung.
+MODEL = next(
+    (HOME / name for name in ["whisper-turbo.bin", "whisper.bin"] if (HOME / name).is_file()),
+    HOME / "whisper.bin",
+)
+ALIGNER = HOME / "aligner.pt"
 PORT = int(os.getenv("EARWORMS_PORT", "4177"))
 # Where recordings wait to be imported: a folder to drag them into, and Voice Memos' own when macOS lets us read it.
 INBOX = Path(os.getenv("EARWORMS_INBOX", Path.home() / "Music" / "Earworms Inbox"))
@@ -154,7 +157,9 @@ def row(song):
         "bpm": score.bpm,
         "bars": score.bars,
         "voices": [p.name for p in score.parts],
-        "words": " ".join(n.word for p in score.parts[:1] for n in p.notes if n.word)[:160],
+        "words": " ".join(n.word for p in score.parts[:1] for n in p.notes if n.word).replace("- ", "")[
+            :160
+        ],
         "changed": state.stat().st_mtime if state.exists() else 0,
         **about.model_dump(
             include={"made", "shelved", "version_of", "source", "recorded", "seconds", "heard", "note"}
@@ -297,6 +302,14 @@ async def takes(song: str = FIRST):
     return found
 
 
+def words_in(y):
+    try:
+        return recognize(MODEL, y)
+    except Exception:
+        logging.getLogger(__name__).exception("Local lyric recognition failed")
+        return ""
+
+
 def analyze(data, action, mode, loops, index, song):
     # A single worker owns the local speech model.
     with guard:
@@ -324,15 +337,10 @@ def analyze(data, action, mode, loops, index, song):
                 continue
             name = uuid4().hex
             save_wav(HOME / (name + ".wav"), chunk)
-            notes = draft(chunk, score.bpm, ref if mode == "match" else None, score.bars)
-            text = ""
-            if mode != "match" and notes and MODEL.exists():
-                try:
-                    text = recognize(MODEL, chunk)
-                except Exception:
-                    logging.getLogger(__name__).exception("Local lyric recognition failed")
-                if text:
-                    assign_words(notes, text)
+            text = "" if mode == "match" else words_in(chunk)
+            notes = draft(chunk, score.bpm, ref if mode == "match" else None, score.bars, text, ALIGNER)
+            if any(n.word for n in notes):
+                text = " ".join(n.word for n in notes if n.word)
             item = {
                 "song": song,
                 "bars": score.bars,
@@ -374,16 +382,15 @@ async def body(request):
     return bytes(data)
 
 
-def drafted(title, whole, words, bpm=None, pickup=0):
+def drafted(title, whole, text, bpm=None, pickup=0):
     """A score from a free recording: its melody on a grid, its words, and the recording itself as the voice."""
-    notes = sung(whole)
+    notes = sung(whole, text, ALIGNER)
     if not notes:
         # Speech, a rhythm or a chord: the recording still becomes a song, its notes to be written.
         bars = min(BARS_MAX, max(1, -(-len(whole) // round(RATE * 2.4))))
         bpm, downbeat, placed = bpm or 100, 0.0, []
     else:
-        bpm, downbeat, bars, placed = on_grid(notes, bpm, pickup)
-        place_words(placed, words, bpm, downbeat)
+        bpm, downbeat, bars, placed = on_grid(notes, bpm, pickup, comes_round(whole))
         # The recording may ring on after its last note.
         bars = min(BARS_MAX, max(bars, int((len(whole) / RATE - downbeat) / (240 / bpm))))
     name = uuid4().hex + ".wav"
@@ -401,13 +408,9 @@ def take_in(data, name, recorded):
         whole = decode(data)
         if len(whole) < 0.2 * RATE or np.max(abs(whole)) < 0.002:
             raise ValueError("There is no sound in this recording.")
-        try:
-            words = timed_words(MODEL, whole)
-        except Exception:
-            logging.getLogger(__name__).exception("Local lyric recognition failed")
-            words = []
+        text = words_in(whole)
         title = clean_title(name)
-        score = drafted(title, whole, words)
+        score = drafted(title, whole, text)
         audio = uuid4().hex + ".wav"
         save_wav(HOME / audio, whole)
         about = Meta(
@@ -416,7 +419,7 @@ def take_in(data, name, recorded):
             recorded=recorded,
             audio=audio,
             seconds=round(len(whole) / RATE, 1),
-            heard=" ".join(w for _, w in words)[:4000],
+            heard=text[:4000],
         )
         make(score, about, song)
         # The recording exactly as it came, whatever we make of it.
@@ -536,12 +539,8 @@ def redraft(song, data):
         if not about.audio or not (HOME / about.audio).is_file():
             raise HTTPException(422, "This song wasn't drafted from a recording.")
         whole = decode((HOME / about.audio).read_bytes())
-        try:
-            words = timed_words(MODEL, whole)
-        except Exception:
-            logging.getLogger(__name__).exception("Local lyric recognition failed")
-            words = []
-        fresh = drafted(prior.title, whole, words, data.bpm, data.pickup)
+        text = words_in(whole)
+        fresh = drafted(prior.title, whole, text, data.bpm, data.pickup)
         at = next((i for i, p in enumerate(prior.parts) if p.clips), None)
         parts = list(prior.parts)
         if at is None:
@@ -563,6 +562,7 @@ def redraft(song, data):
                 409, "Score changed in another window. Reload to see the latest version."
             )
         save(song, score, prior)
+        write(folder(song) / "meta.json", about.model_copy(update={"heard": text[:4000]}).model_dump())
     return info(song)
 
 

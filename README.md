@@ -29,20 +29,25 @@ Edit the title and voice names in place. Space toggles playback. Use M to mute a
 
 **Voices** plays original takes and uses keys for written parts. **Keys** plays the current notation, including edits. **Both** lets you compare. Audio takes retain the original pitch and timing. Export MusicXML or MIDI for further editing.
 
-## Local speech recognition
+## How it listens
 
-Pitch detection works without a speech model. For English dictation and draft lyric recognition, place a whisper.cpp model in the data folder as `whisper.bin`. For example, download [base.en Q5](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base.en-q5_1.bin) from its publisher.
+A sung line slides and scoops, so pitch alone doesn't say where its notes are. `listen.py` goes by syllables. A speech model writes the words, an aligner finds when each letter is sung, and each syllable gets the pitch it settles on, or several where it holds several. Words the aligner can't find in the sound are dropped, since speech models make up lyrics for scat. Where there are no words, dips in loudness and settled pitches mark the notes. `vocals.py` then finds the tempo and rhythm together. A line whose words come round again is taken to do so after whole bars.
+
+Pitch detection works without either model, less well. Both go in the data folder:
 
 ```sh
 mkdir -p .local
-curl -fL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin -o .local/whisper.bin
+curl -fL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin -o .local/whisper-turbo.bin
+curl -fL https://dl.fbaipublicfiles.com/mms/torchaudio/ctc_alignment_mling_uroman/model.pt -o .local/aligner.pt
 ```
 
-Restart after replacing the model. Pitch slides, repeated syllables, consonants and room echo can fool the estimators. Free rhythm assigns one recognized word per detected note in order. Correct lyrics and timing after capture. Use a quiet room and sing one line at a time.
+A smaller whisper.cpp model works as `whisper.bin`. Restart after adding one. Everything runs on this computer.
+
+Expect to correct fast flutters inside one syllable, which are quicker than the sixteenth-note grid, and half-whispered syllables, which borrow the pitch beside them. Scat has no words to go by and comes out rougher. Use a quiet room.
 
 ## Songs from recordings
 
-`POST /api/import?name=Fridge.m4a` with a recording as its body drafts a whole new song: the melody in tune with the singer, a tempo guessed from the rhythm, words where the speech model hears them, and as many bars as it needs. The grid follows a singer who drifts. The guess is most often wrong by half or double. `POST /api/songs/{song}/redraft` with `{"revision", "bpm", "pickup"}` drafts it again at the tempo you give. The same recording always makes the same song, and the original file is kept.
+`POST /api/import?name=Fridge.m4a` with a recording as its body drafts a whole new song: the melody in tune with the singer, a tempo guessed from the rhythm and the lines that repeat, a syllable on each note, and as many bars as it needs. The grid follows a singer who drifts. The guess is most often wrong by half or double. `POST /api/songs/{song}/redraft` with `{"revision", "bpm", "pickup"}` drafts it again at the tempo you give. The same recording always makes the same song, and the original file is kept.
 
 `GET /api/waiting` lists recordings in `~/Music/Earworms Inbox` (or `EARWORMS_INBOX`), and in Voice Memos when macOS allows it. Voice Memos' folder needs Full Disk Access for the app that runs the server. `POST /api/waiting/{id}/import` takes one in without moving or changing the file. The Pi Roam plugin has a page for all of this.
 

@@ -263,8 +263,15 @@ def measure(staff, score, j, part, bar_index, events, preview):
                 sub(notation, "tied", type=tie)
         if not prev and n.word:
             lyric = sub(el, "lyric", number="1")
-            sub(lyric, "syllabic", "single")
-            sub(lyric, "text", n.word)
+            # "re-" goes on in the next note that has a word.
+            before = next((m.word for m in reversed(part.notes) if m.start < n.start and m.word), "")
+            goes_on, goes_in = len(n.word) > 1 and n.word.endswith("-"), before.endswith("-")
+            sub(
+                lyric,
+                "syllabic",
+                {(0, 0): "single", (1, 0): "begin", (1, 1): "middle"}.get((goes_on, goes_in), "end"),
+            )
+            sub(lyric, "text", n.word[:-1] if goes_on else n.word)
     if bar_index == score.bars - 1:
         sub(sub(bar, "barline", location="right"), "bar-style", "light-heavy")
 
