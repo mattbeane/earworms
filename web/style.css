@@ -338,6 +338,14 @@ aside {
   min-width: var(--staffwidth, 268px);
   user-select: none;
 }
+/* A longer song is a page of lines: as wide as there is room. */
+#staff.long {
+  max-width: none;
+}
+#song {
+  max-width: 210px;
+  text-overflow: ellipsis;
+}
 #staff svg {
   display: block;
   width: 100%;
@@ -815,5 +823,21 @@ body.busy header {
   }
   #scroll {
     scrollbar-width: thin;
+  }
+}
+@media (max-width: 600px) {
+  .mast {
+    height: auto;
+    flex-wrap: wrap;
+    padding-block: 8px;
+  }
+  #song {
+    order: 9;
+    flex: 1;
+    max-width: none;
+    min-width: 0;
+  }
+  #newSong {
+    order: 10;
   }
 }

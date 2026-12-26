@@ -11,8 +11,8 @@ from pydantic import ValidationError
 from scipy.io import wavfile
 
 import server
-from notation import Note, Part, Score, midi, render, score_xml, timeline
-from vocals import RATE, draft
+from notation import BAR, Clip, Note, Part, Score, Section, midi, render, score_xml, timeline
+from vocals import RATE, draft, on_grid
 
 
 def single(pitch=60, start=0, length=4, word="tone"):
@@ -56,7 +56,7 @@ def test_empty_and_uneven():
     with pytest.raises(ValidationError):
         Part(name="A", notes=[single(), single()])
     with pytest.raises(ValidationError):
-        Part(name="A", notes=[single(48, 14, 3)])
+        Score(parts=[Part(name="A", notes=[single(48, 14, 3)])])
     with pytest.raises(ValidationError):
         Part(name="A", audio="../other.wav", notes=[])
 
@@ -72,7 +72,8 @@ def test_pitch():
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "HOME", tmp_path)
-    monkeypatch.setattr(server, "STATE", tmp_path / "score.json")
+    monkeypatch.setattr(server, "INBOX", tmp_path / "inbox")
+    monkeypatch.setattr(server, "VOICE_MEMOS", tmp_path / "memos")
     monkeypatch.setattr(server, "MODEL", tmp_path / "absent.bin")
     return TestClient(
         server.app, base_url=f"http://127.0.0.1:{server.PORT}", headers={"X-Earworms": "local"}
@@ -133,3 +134,144 @@ def test_clef_selects_engraving_without_changing_pitch():
     ]
     with pytest.raises(ValidationError):
         Part(name="x", notes=[], clef="invalid")
+
+
+def melody(bpm=96, bars=3):
+    """Quarter notes up a scale, sung to a clock that isn't on zero: a memo with a second of room first."""
+    beat = 60 / bpm
+    y = np.zeros(round(RATE * (1 + bars * 4 * beat + 0.5)))
+    pitches = [57, 59, 61, 62, 64, 66, 68, 69]
+    for i in range(bars * 4):
+        t = np.arange(round((beat - 0.08) * RATE)) / RATE
+        at = round((1 + i * beat) * RATE)
+        y[at : at + len(t)] = 0.4 * np.sin(t * 2 * np.pi * 440 * 2 ** ((pitches[i % 8] - 69) / 12))
+    out = BytesIO()
+    wavfile.write(out, RATE, np.int16(32767 * y))
+    return out.getvalue()
+
+
+def test_longer_songs_tie_over_barlines_and_mark_their_sections():
+    held = Part(name="Voice 2", notes=[single(61, 12, 8, "hold"), single(61, 22, 2, "on")])
+    score = Score(
+        bars=3, parts=[held, Part(name="Low", notes=[])], sections=[Section(name="Chorus", bar=1)]
+    )
+    xml = ET.fromstring(score_xml(score))
+    bars = xml.findall("part")[0].findall("measure")
+    assert [sum(int(d.text) for d in b.findall("note/duration")) for b in bars] == [16, 16, 16]
+    assert [t.get("type") for t in xml.iter("tie")] == ["start", "stop"]
+    # The tied note keeps its sharp without a new sign. The next C sharp of that bar needs one.
+    assert len(list(xml.iter("accidental"))) == 2
+    assert bars[1].findtext("direction/direction-type/rehearsal") == "Chorus"
+    assert len(list(xml.iter("bar-style"))) == 2
+    svg = render(score)
+    assert [svg.count(f'data-bar="{b}"') for b in range(3)] == [2, 2, 2]
+    assert 'data-start="16"' in svg
+    assert mido.MidiFile(file=BytesIO(midi(score))).length == pytest.approx(3 * 240 / 102, abs=0.0001)
+
+
+def test_long_scores_break_across_pages():
+    notes = [single(60 + i % 7, i * 2, 2, "la") for i in range(8 * 64)]
+    svg = render(Score(bars=64, parts=[Part(name=str(i), notes=notes) for i in range(4)]))
+    assert svg.count("</svg><svg") >= 1
+    assert svg.count('data-index="511"') == 4
+
+
+def test_old_scores_and_their_takes_open():
+    name = "a" * 32 + ".wav"
+    old = Score.model_validate(
+        {"title": "Old", "bpm": 102, "parts": [{"name": "A", "audio": name, "notes": []}]}
+    )
+    assert (old.bars, old.parts[0].clips) == (1, [Clip(audio=name)])
+    with pytest.raises(ValidationError):
+        Score(parts=[Part(name="A", clips=[Clip(audio=name, at=1)], notes=[])])
+
+
+def test_songs_versions_and_the_shelf(client):
+    first = client.get("/api/score").json()
+    first["score"].update(
+        title="First", parts=[{"name": "A", "notes": [{"pitch": 60, "start": 0, "length": 4}]}]
+    )
+    assert client.put("/api/score", json=first).status_code == 200
+    other = client.post("/api/songs", json={"title": "Other"}).json()["song"]
+    version = client.post("/api/songs", json={"title": "First, bossa", "version_of": "main"}).json()
+    assert version["version_of"] == "main"
+    where = {"song": version["song"]}
+    copy = client.get("/api/score", params=where).json()
+    assert copy["score"]["parts"][0]["notes"][0]["pitch"] == 60
+    copy["score"]["parts"][0]["notes"][0]["pitch"] = 61
+    assert client.put("/api/score", params=where, json=copy).status_code == 200
+    assert client.get("/api/score").json()["score"]["parts"][0]["notes"][0]["pitch"] == 60
+    client.post(f"/api/songs/{other}/shelf", json={"shelved": True})
+    assert {r["song"]: r["shelved"] for r in client.get("/api/songs").json()} == {
+        "main": False,
+        other: True,
+        version["song"]: False,
+    }
+    for bad in ["0" * 12, "../main", ".."]:
+        assert client.get("/api/score", params={"song": bad}).status_code == 404
+
+
+def test_import_drafts_a_song_and_keeps_the_recording(client, tmp_path):
+    data = melody()
+    made = client.post("/api/import", params={"name": "Bridge idea.m4a"}, content=data).json()
+    assert (made["title"], made["known"]) == ("Bridge idea", False)
+    assert made["bpm"] == pytest.approx(96, abs=1.5)
+    where = {"song": made["song"]}
+    song = client.get("/api/score", params=where).json()
+    notes = song["score"]["parts"][0]["notes"]
+    assert [n["pitch"] for n in notes[:8]] == [57, 59, 61, 62, 64, 66, 68, 69]
+    assert [n["start"] for n in notes] == list(range(0, 48, 4))
+    clip = song["score"]["parts"][0]["clips"][0]
+    assert clip["bars"] == song["score"]["bars"]
+    # The clip starts on the downbeat, a second into the recording.
+    rate, sound = wavfile.read(tmp_path / clip["audio"])
+    assert abs(np.flatnonzero(abs(sound) > 1000)[0]) < 0.06 * rate
+    assert (tmp_path / "songs" / made["song"] / "source.m4a").read_bytes() == data
+    assert client.post("/api/import", content=data).json()["known"]
+    assert len(client.get("/api/songs").json()) == 1
+    half = {"revision": song["revision"], "bpm": 48}
+    slow = client.post(f"/api/songs/{made['song']}/redraft", json=half).json()
+    assert slow["score"]["bpm"] == pytest.approx(48, abs=1)
+    assert [n["start"] for n in slow["score"]["parts"][0]["notes"][:4]] == [0, 2, 4, 6]
+    assert client.post(f"/api/songs/{made['song']}/redraft", json=half).status_code == 409
+
+
+def test_pickup_puts_the_first_full_bar_after_it():
+    notes = [(0.5 + i * 0.5, 0.95 + i * 0.5, 60) for i in range(9)]
+    _, _, _, placed = on_grid(notes, 120, pickup=4)
+    assert [n.start for n in placed[:3]] == [BAR - 4, BAR, BAR + 4]
+
+
+def test_inbox(client, tmp_path):
+    listed = client.get("/api/waiting").json()
+    assert listed["places"] == {"inbox": "missing", "voice_memos": "missing"}
+    (tmp_path / "inbox").mkdir()
+    (tmp_path / "memos").mkdir()
+    file = tmp_path / "inbox" / "20260114 093012-6F0A41B2.wav"
+    file.write_bytes(melody())
+    (tmp_path / "inbox" / "notes.txt").write_text("no")
+    (tmp_path / "memos").chmod(0)
+    try:
+        listed = client.get("/api/waiting").json()
+    finally:
+        (tmp_path / "memos").chmod(0o700)
+    assert listed["places"] == {"inbox": "ready", "voice_memos": "blocked"}
+    [item] = listed["waiting"]
+    made = client.post(f"/api/waiting/{item['id']}/import").json()
+    assert made["title"] == "Memo 2026-01-14 09:30"
+    assert client.get("/api/waiting").json()["waiting"] == []
+    assert file.is_file()
+    assert client.post("/api/waiting/0000/import").status_code == 404
+
+
+def test_takes_are_as_long_as_the_song(client):
+    base = client.get("/api/score").json()
+    base["score"].update(bars=2, bpm=120)
+    assert client.put("/api/score", json=base).status_code == 200
+    out = BytesIO()
+    wavfile.write(out, RATE, np.int16(32767 * np.concatenate([tone(), tone(), tone(), tone()])))
+    found = client.post("/api/capture", params={"bars": 2}, content=out.getvalue()).json()
+    assert [(t["bars"], [n["start"] for n in t["notes"]]) for t in found] == [
+        (2, [0, 16]),
+        (2, [0, 16]),
+    ]

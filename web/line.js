@@ -8,7 +8,7 @@ export function applyWords(notes, text) {
   notes.forEach((n, i) => (n.word = words[i] || ''));
   return notes;
 }
-export function parseLine(text, parts, ref, lyrics = '') {
+export function parseLine(text, parts, ref, lyrics = '', total = 16) {
   let s = text
     .trim()
     .toLowerCase()
@@ -62,8 +62,8 @@ export function parseLine(text, parts, ref, lyrics = '') {
       t += length;
     }
   }
-  if (notes.some((n) => n.pitch < 24 || n.pitch > 96 || n.start + n.length > 16))
-    throw Error('Keep the part within one bar and C1–C7.');
+  if (notes.some((n) => n.pitch < 24 || n.pitch > 96 || n.start + n.length > total))
+    throw Error('Keep the part within the song and C1–C7. Add bars for a longer line.');
   if (lyrics.trim()) applyWords(notes, lyrics);
   return notes;
 }

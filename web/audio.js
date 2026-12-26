@@ -59,17 +59,21 @@ export function ping(pitch) {
 async function mix(score, mode, muted, solo) {
   const sr = ctx.sampleRate,
     tick = 15 / score.bpm;
-  const result = ctx.createBuffer(1, Math.round(sr * 16 * tick), sr),
+  const result = ctx.createBuffer(1, Math.round(sr * 16 * score.bars * tick), sr),
     out = result.getChannelData(0);
   await Promise.all(
     score.parts.map(async (p, i) => {
       if (solo != null ? i !== solo : muted.has(i)) return;
-      if (mode !== 'notes' && p.audio) {
-        const b = await load(p.audio),
-          data = b.getChannelData(0);
-        for (let j = 0; j < Math.min(data.length, out.length); j++) out[j] += data[j] * 0.72;
-      }
-      if (mode !== 'takes' || !p.audio)
+      if (mode !== 'notes')
+        for (const c of p.clips) {
+          const data = (await load(c.audio)).getChannelData(0),
+            bar = sr * 16 * tick,
+            from = Math.round(c.start * bar),
+            to = Math.round(c.at * bar),
+            n = Math.min(Math.round(c.bars * bar), data.length - from, out.length - to);
+          for (let j = 0; j < n; j++) out[to + j] += data[from + j] * 0.72;
+        }
+      if (mode !== 'takes' || !p.clips.length)
         for (const n of p.notes) tine(out, n.start * tick, n.length * tick, n.pitch, 0.26);
     }),
   );
@@ -168,8 +172,9 @@ export async function record(options, passes, dictate, onStart) {
     if (!dictate) {
       if (!options.mix[0].parts.length) {
         const clicks = buffer.getChannelData(0);
-        for (let beat = 0; beat < 4; beat++)
-          tine(clicks, (beat * buffer.duration) / 4, 0.02, beat ? 76 : 84, 0.18);
+        const beats = 4 * options.mix[0].bars;
+        for (let beat = 0; beat < beats; beat++)
+          tine(clicks, (beat * buffer.duration) / beats, 0.02, beat % 4 ? 76 : 84, 0.18);
       }
       run(buffer, when, true);
       source.stop(when + buffer.duration * (passes + 1));

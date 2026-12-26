@@ -79,6 +79,62 @@ def test_editor(page, path):
     assert parts()[1]["notes"] == added[1]["notes"]
 
 
+def test_longer(page, path, url):
+    """A new song, four bars long: notes in a later bar, a drag into another, a take of the whole length, the first untouched."""
+    page.set_viewport_size({"width": 1280, "height": 900})
+    first = (path / "score.json").read_bytes()
+    page.click("#newSong")
+    page.wait_for_url("**/?song=*")
+    expect(page.locator("#saved")).to_have_text("Saved locally")
+    home = path / "songs" / page.url.split("song=")[1]
+
+    def saved():
+        return json.loads((home / "score.json").read_text())
+
+    page.fill("#bpm", "180")
+    page.locator("#bpm").blur()
+    expect(page.locator("#saved")).to_have_text("Saved locally")
+    page.fill("#bars", "4")
+    page.locator("#bars").blur()
+    expect(page.locator("#meta")).to_contain_text("4 bars")
+    page.click("[data-tab=write]")
+    page.fill("#line", "A3/1 B3/1 C4/4")
+    page.click("#writeAdd")
+    page.wait_for_selector('[data-start="32"] .notehead')
+    page.screenshot(path=os.environ.get("EARWORMS_SHOT", str(path / "long.png")))
+    note = page.locator('[data-start="32"].note use').first
+    there = page.locator('[data-start="48"].rest use').first
+    x, y = center(there)
+    page.mouse.move(*center(note))
+    page.mouse.down()
+    page.mouse.move(x, y, steps=6)
+    page.mouse.up()
+    page.wait_for_selector(".note[data-start='48']")
+    assert [n["start"] for n in saved()["parts"][0]["notes"]][:2] == [0, 16]
+    assert saved()["parts"][0]["notes"][2]["start"] >= 48
+    page.keyboard.press("ArrowRight")
+    page.fill("#bars", "2")
+    page.locator("#bars").blur()
+    expect(page.locator("#msg")).to_contain_text("music up to bar 4")
+    page.click("[data-tab=rec]")
+    page.select_option("#cycles", "1")
+    page.click("#record")
+    page.wait_for_selector("#keep", timeout=30000)
+    page.click("#keep")
+    page.wait_for_selector('.staff[data-part="1"]')
+    clip = saved()["parts"][1]["clips"][0]
+    assert (clip["at"], clip["bars"]) == (0, 4)
+    rate, sound = wavfile.read(path / clip["audio"])
+    assert abs(len(sound) / rate - 4 * 240 / 180) < 0.01
+    page.click("#play")
+    page.wait_for_selector(".lit[data-start='16']")
+    page.click("#play")
+    page.select_option("#song", "main")
+    page.wait_for_url("**/?song=main")
+    page.wait_for_selector('[data-part="2"]')
+    assert (path / "score.json").read_bytes() == first
+
+
 def exercise(path, url):
     # The browser simulator reads only a reference tone, never a hardware mic.
     clock = np.arange(48000 * 12) / 48000
@@ -142,6 +198,7 @@ def exercise(path, url):
         test_editor(page, path)
         page.set_viewport_size({"width": 390, "height": 780})
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
+        test_longer(page, path, url)
         assert not errors, errors
         browser.close()
 

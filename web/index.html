@@ -22,6 +22,8 @@
             <circle cx="22" cy="22" r="2.5" fill="#fff8ee" /></svg
           >Earworms
         </div>
+        <select id="song" aria-label="Song" title="Your songs"></select>
+        <button id="newSong" class="flat">New song</button>
         <span class="saved" id="saved">Opening…</span>
         <button id="undo" aria-label="Undo" title="Undo (⌘Z)" class="icon" disabled>
           <svg
@@ -75,8 +77,16 @@
             id="bpm"
             min="45"
             max="200"
+            step="any"
             aria-label="Tempo in beats per minute"
-          /><span>bpm</span><strong>4/4</strong>
+          /><span>bpm</span
+          ><input
+            type="number"
+            id="bars"
+            min="1"
+            max="128"
+            aria-label="Length in bars"
+          /><span>bars of</span><strong>4/4</strong>
         </div>
       </div>
       <div class="layout">
@@ -168,7 +178,7 @@
               </select></label
             >
             <button class="record" id="record"><span></span>Record a part</button>
-            <p>Use headphones. Listen for one bar, then sing over the loop. Pick your favorite pass.</p>
+            <p>Use headphones. Listen to the song once, then sing over it. Pick your favorite pass.</p>
             <label class="upload" for="file"
               >Import a voice memo<input id="file" type="file" accept="audio/*,.m4a,.wav"
             /></label>

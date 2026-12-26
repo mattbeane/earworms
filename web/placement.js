@@ -15,9 +15,9 @@ export function staffStep(pitch, clef) {
 
 // Leave all other notes and their words alone. Only the moved/inserted note
 // can shrink, and only when the following note or the barline is in the way.
-export function place(notes, index, start, length) {
-  if (!Number.isInteger(start) || start < 0 || start >= 16) return null;
-  let end = 16;
+export function place(notes, index, start, length, total = 16) {
+  if (!Number.isInteger(start) || start < 0 || start >= total) return null;
+  let end = total;
   let at = 0;
   for (const [i, n] of notes.entries()) {
     if (i === index) continue;
@@ -62,17 +62,23 @@ export function geometry(staff) {
     .map((v) => v.getBoundingClientRect());
   const gap = (lines[4].top - lines[0].top) / 4;
   const anchors = { 16: lines[4].right - gap };
+  // Each bar has a grid of its own: `from` is the sixteenth it starts on.
+  const from = 16 * (+staff.dataset.bar || 0);
   // Use the same time columns for every part, even a blank staff under a busy melody.
-  for (const e of staff.closest('svg').querySelectorAll('[data-start]')) {
-    if (anchors[e.dataset.start] !== undefined && e.classList.contains('rest')) continue;
+  for (const e of staff.closest('.measure').querySelectorAll('[data-start]')) {
+    const tick = e.dataset.start - from;
+    if (anchors[tick] !== undefined && e.classList.contains('rest')) continue;
     const shape = e.querySelector('.notehead') || e.querySelector('use') || e;
     const r = shape.getBoundingClientRect();
-    anchors[e.dataset.start] = r.left + r.width / 2;
+    anchors[tick] = r.left + r.width / 2;
   }
   const ticks = interpolate(anchors);
   const clef = staff.dataset.clef;
   return {
     ticks,
+    from,
+    left: lines[4].left,
+    right: lines[4].right,
     clef,
     gap,
     center: lines[2].top,
