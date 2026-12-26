@@ -101,6 +101,8 @@ class Meta(BaseModel):
     audio: str | None = None
     seconds: float = 0
     heard: str = ""
+    # Whatever its maker wrote when they threw it in: a line, a title, what it's for.
+    note: str = PydanticField(default="", max_length=4000)
 
 
 def meta(song):
@@ -154,7 +156,9 @@ def row(song):
         "voices": [p.name for p in score.parts],
         "words": " ".join(n.word for p in score.parts[:1] for n in p.notes if n.word)[:160],
         "changed": state.stat().st_mtime if state.exists() else 0,
-        **about.model_dump(include={"made", "shelved", "version_of", "source", "recorded", "seconds"}),
+        **about.model_dump(
+            include={"made", "shelved", "version_of", "source", "recorded", "seconds", "heard", "note"}
+        ),
     }
 
 
@@ -231,11 +235,12 @@ class NewSong(BaseModel):
     title: Label = "Untitled"
     # Another version of this song, starting from its score as it is now.
     version_of: str | None = None
+    note: str = PydanticField(default="", max_length=4000)
 
 
 @app.post("/api/songs")
 async def new_song(data: NewSong):
-    score, about = Score(title=data.title), Meta(made=time.time())
+    score, about = Score(title=data.title), Meta(made=time.time(), note=data.note)
     if data.version_of:
         score = read(data.version_of)[1].model_copy(update={"title": data.title})
         source = meta(data.version_of)
@@ -571,4 +576,5 @@ app.mount("/", StaticFiles(directory=ROOT / "web", html=True))
 if __name__ == "__main__":
     import uvicorn
 
+    INBOX.mkdir(parents=True, exist_ok=True)
     uvicorn.run(app, host="127.0.0.1", port=PORT, access_log=False)

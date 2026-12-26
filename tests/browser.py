@@ -211,7 +211,9 @@ if __name__ == "__main__":
         address = "http://127.0.0.1:" + port
         server = subprocess.Popen(
             [sys.executable, "server.py"],
-            env=dict(os.environ, EARWORMS_DATA=folder, EARWORMS_PORT=port),
+            env=dict(
+                os.environ, EARWORMS_DATA=folder, EARWORMS_INBOX=folder + "/inbox", EARWORMS_PORT=port
+            ),
         )
         try:
             for _ in range(100):
