@@ -1,12 +1,23 @@
-import { geometry, nearest, place, shifted, shiftVoice } from './placement.js';
+import { geometry, nearest, place, shifted } from './placement.js';
+import * as notes from './edit.js';
 import * as sound from './audio.js';
+import { songsPanel } from './songs.js';
 import { parseLine, name, applyWords } from './line.js';
 const $ = (id) => document.getElementById(id),
   all = (s) => [...document.querySelectorAll(s)];
 const copy = (x) => structuredClone(x);
 const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
 const colors = ['#108472', '#d96839', '#5067a1', '#975d94', '#a0881d'];
-const song = new URLSearchParams(location.search).get('song') || 'main';
+const query = new URLSearchParams(location.search);
+const song = query.get('song') || 'main';
+// Shown inside Pi: `app` for its Earworms app, `session` beside a conversation about this song.
+const inPi = query.get('in');
+const askPi = (earworms, id) => window.parent.postMessage({ earworms, song: id }, '*');
+function goTo(id) {
+  // A session is about one song: another one has a session of its own.
+  if (inPi === 'session' && id !== song) askPi('work', id);
+  else location.search = '?song=' + id + (inPi ? '&in=' + inPi : '');
+}
 // "1 &" in a one-bar loop, "3 · 1 &" in the third bar of a longer song.
 const beatName = (t) => {
   const beat = 1 + Math.floor((t % 16) / 4) + ['', ' e', ' &', ' a'][t % 4];
@@ -16,6 +27,7 @@ const total = () => 16 * score.bars;
 const undo = [],
   redo = [];
 let score,
+  about = {},
   revision,
   selection,
   mode = 'takes',
@@ -24,13 +36,18 @@ let score,
   muted = new Set();
 let running = false,
   busy = false,
-  writing = false,
+  sending = 0,
   drag = null,
   phase = '',
   tab = 'rec',
   library = [],
   lastTick = -1;
-const options = () => ({ mix: [score, mode, muted, solo], loop });
+// Only some bars, counted from 1 and both included; the whole song while they are blank.
+function heardBars() {
+  const [from, to] = [+$('loopFrom').value || 1, +$('loopTo').value || score.bars];
+  return from > 1 || to < score.bars ? { from: from - 1, to: Math.max(from, to), of: score.bars } : null;
+}
+const options = () => ({ mix: [score, mode, muted, solo], loop, bars: heardBars() });
 const setPress = (node, on) => node.setAttribute('aria-pressed', String(on));
 function msg(s = '') {
   $('msg').textContent = s;
@@ -76,6 +93,7 @@ function updateMenus() {
 function paint(data) {
   hidePreview();
   ({ revision, score } = data);
+  about = data.about;
   $('staff').innerHTML = data.svg;
   if (!score.parts.length)
     $('staff').textContent = 'Record a part or choose Write to add a blank staff.';
@@ -85,6 +103,13 @@ function paint(data) {
     (score.bars === 1 ? 'One bar' : score.bars + ' bars') + '  /  ' + score.parts.length + (score.parts.length === 1 ? ' voice' : ' voices');
   $('bpm').value = score.bpm;
   $('bars').value = score.bars;
+  $('heard').hidden = score.bars === 1;
+  for (const id of ['loopFrom', 'loopTo']) {
+    $(id).max = score.bars;
+    if (+$(id).value > score.bars) $(id).value = '';
+  }
+  $('again').hidden = !about.audio;
+  $('version').hidden = !about.version_of;
   $('bpm').disabled = score.parts.some((p) => p.clips.length);
   $('bpm').title = $('bpm').disabled ? 'Tempo locked to the recorded takes' : 'Tempo';
   $('addLabel').textContent = 'Add voice ' + (score.parts.length + 1);
@@ -103,49 +128,90 @@ function paint(data) {
         width * (score.bars > 1 ? 0.28 : matchMedia('(max-width:600px)').matches ? 0.43 : 0.52),
       )) + 'px',
   );
-  requestAnimationFrame(lineUp);
+  requestAnimationFrame(() => {
+    lineUp();
+    placeHandle();
+  });
   lastTick = -1;
 }
-async function save(next, sel = selection, history = 'push') {
-  if (writing || busy) return false;
-  writing = true;
+// Edits show at once and are sent in turn: a key held down is faster than the engraving.
+let queue = Promise.resolve(),
+  epoch = 0;
+function save(next, sel = selection, history = 'push') {
+  if (busy) return Promise.resolve(false);
   msg();
-  $('saved').textContent = 'Saving…';
   if (auditioning) stop();
-  const prior = score;
-  try {
-    const data = await request('score', 'PUT', JSON.stringify({ score: next, revision }));
-    if (data.revision !== revision) {
-      if (history === 'undo') {
-        undo.pop();
-        redo.push(prior);
-      } else {
-        if (history === 'redo') redo.pop();
-        else redo.length = 0;
-        undo.push(prior);
-        if (undo.length > 80) undo.shift();
-      }
-    }
-    if (prior.parts.length !== next.parts.length) {
-      muted.clear();
-      solo = null;
-    }
+  const prior = score,
+    was = [[...undo], [...redo]],
+    mine = epoch;
+  if (JSON.stringify(next) === JSON.stringify(prior)) {
     selection = sel;
-    paint(data);
-    if (running) await start();
-    return true;
-  } catch (e) {
-    $('saved').textContent = 'Not saved';
-    error(e);
-    return false;
-  } finally {
-    writing = false;
+    inspect();
+    return Promise.resolve(true);
   }
+  $('saved').textContent = 'Saving…';
+  if (history === 'undo') redo.push(undo.pop() && prior);
+  else {
+    if (history === 'redo') redo.pop();
+    else redo.length = 0;
+    remember(prior);
+  }
+  if (prior.parts.length !== next.parts.length) {
+    muted.clear();
+    solo = null;
+  }
+  score = next;
+  selection = sel;
+  sending++;
+  inspect();
+  const turn = queue.then(async () => {
+    try {
+      // One before it was refused: this one was made on music that never was.
+      if (mine !== epoch) return false;
+      const data = await request('score', 'PUT', JSON.stringify({ score: next, revision }));
+      revision = data.revision;
+      if (sending === 1) {
+        paint(data);
+        if (running) await start();
+      }
+      return true;
+    } catch (e) {
+      epoch++;
+      undo.splice(0, undo.length, ...was[0]);
+      redo.splice(0, redo.length, ...was[1]);
+      const data = await request('score').catch(() => null);
+      if (data) paint(data);
+      $('saved').textContent = 'Not saved';
+      error(e);
+      return false;
+    } finally {
+      sending--;
+    }
+  });
+  queue = turn;
+  return turn;
+}
+function remember(prior) {
+  undo.push(prior);
+  if (undo.length > 80) undo.shift();
 }
 function edit(fn, sel = selection) {
   const next = copy(score);
-  fn(next, selection ? next.parts[selection.p]?.notes[selection.i] : null);
+  fn(next, selection ? notes.notesIn(next, selection)[0] : null);
   return save(next, sel);
+}
+// A command of edit.js on what is picked. Answers whether it changed anything.
+function act(command, ...args) {
+  if (!selection || busy) return false;
+  try {
+    const made = command(score, selection, ...args);
+    if (made) save(made.score, made.sel);
+    return !!made;
+  } catch (e) {
+    error(e);
+    inspect();
+    return false;
+  }
 }
 $('undo').onclick = () => undo.length && save(undo.at(-1), null, 'undo');
 $('redo').onclick = () => redo.length && save(redo.at(-1), null, 'redo');
@@ -247,98 +313,145 @@ function lineUp() {
       $('parts').children[i].style.top = middle.getBoundingClientRect().top - origin + 8 + 'px';
   });
 }
-new ResizeObserver(lineUp).observe($('surface'));
-const current = () => (selection ? score.parts[selection.p]?.notes[selection.i] : null);
+new ResizeObserver(() => {
+  lineUp();
+  if (score) placeHandle();
+}).observe($('surface'));
+// The one note that is picked, if it is one.
+const current = () => {
+  const found = selection ? notes.notesIn(score, selection) : [];
+  return found.length === 1 ? found[0] : null;
+};
+let push = false;
+const undot = (length) => ([3, 6, 12, 24].includes(length) ? length / 1.5 : length);
 function inspect() {
-  const n = current();
-  if (!n) selection = null;
+  if (selection && (!score.parts[selection.p] || selection.from >= total())) selection = null;
+  const n = current(),
+    found = selection ? notes.notesIn(score, selection) : [],
+    rest = selection && !found.length;
   all('.sel').forEach((e) => e.classList.remove('sel'));
-  if (n)
-    all('[data-part="' + selection.p + '"][data-index="' + selection.i + '"]').forEach((e) =>
-      e.classList.add('sel'),
+  if (selection)
+    all('#staff .note[data-part="' + selection.p + '"], #staff .rest[data-part="' + selection.p + '"]').forEach(
+      (e) =>
+        e.classList.toggle('sel', +e.dataset.start >= selection.from && +e.dataset.start < selection.to),
     );
-  $('selection').textContent = n
-    ? score.parts[selection.p].name + '  /  Note ' + (selection.i + 1)
-    : 'Select a note to edit';
-  all('#inspector button,#inspector input,#inspector select').forEach((b) => (b.disabled = !n));
+  $('selection').textContent = selection
+    ? score.parts[selection.p].name +
+      '  /  ' +
+      notes.pickedName(score, selection) +
+      '  /  ' +
+      beatName(found[0]?.start ?? selection.from)
+    : 'Select a note or a rest to edit';
+  for (const id of ['up', 'down', 'remove']) $(id).disabled = !found.length;
+  $('lyric').disabled = $('start').disabled = !n;
+  $('length').disabled = !n && !rest;
   $('lyric').value = n?.word || '';
   $('pitch').value = n ? name(n.pitch) : '–';
-  const notes = n ? score.parts[selection.p].notes : [],
-    i = selection?.i;
-  const to = notes[i + 1]?.start ?? total();
+  const part = selection ? score.parts[selection.p].notes : [],
+    i = n ? part.indexOf(n) : -1;
   choices(
     'start',
     n
-      ? Array.from({ length: total() }, (_, j) => [j, beatName(j)]).filter(([j]) =>
-          i === 0 ? shiftVoice(score, selection.p, j) : place(notes, i, j, n.length, total()),
+      ? Array.from({ length: total() }, (_, j) => [j, beatName(j)]).filter(
+          ([j]) => i === 0 || place(part, i, j, n.length, total()),
         )
       : [['', '–']],
     n?.start,
   );
+  const length = n ? n.length : rest ? selection.to - selection.from : 0;
   choices(
     'length',
-    n ? Array.from({ length: to - n.start }, (_, j) => [j + 1, duration(j + 1)]) : [['', '–']],
-    n?.length,
+    length
+      ? [...new Set([1, 2, 3, 4, 6, 8, 12, 16, 24, length])]
+          .sort((a, b) => a - b)
+          .map((j) => [j, duration(j)])
+      : [['', '–']],
+    length,
   );
+  const shown = selection
+    ? length || (found.every((x) => x.length === found[0].length) ? found[0].length : 0)
+    : +$('entry').value;
+  all('[data-length-key]').forEach((b) => setPress(b, undot(shown) === +b.dataset.lengthKey));
+  setPress($('dot'), undot(shown) !== shown);
+  $('dot').disabled = !selection || !notes.dotted(shown);
+  $('undo').disabled = !undo.length;
+  $('redo').disabled = !redo.length;
+  placeHandle();
+}
+function heard(sel = selection) {
+  const [n] = sel ? notes.notesIn(score, sel) : [];
+  if (n && !running) sound.unlock().then(() => sound.ping(n.pitch));
 }
 function tune(delta) {
-  const n = current();
-  if (!n) return;
-  const val = Math.min(96, Math.max(24, n.pitch + delta));
-  if (val === n.pitch) return;
-  sound.unlock().then(() => sound.ping(val));
-  edit((_, x) => (x.pitch = val));
+  if (act(notes.transposed, delta)) heard();
+}
+// A new length for what is picked, and for the next note written.
+function last(length) {
+  if ([1, 2, 4, 8].includes(length)) $('entry').value = length;
+  if (selection) act(notes.lasting, length, push);
+  else inspect();
 }
 $('up').onclick = () => tune(1);
 $('down').onclick = () => tune(-1);
-$('lyric').onchange = () => {
-  const word = $('lyric').value.trim();
-  edit((_, n) => (n.word = word));
+all('[data-length-key]').forEach((b) => (b.onclick = () => last(+b.dataset.lengthKey)));
+const lengthNow = () => current()?.length ?? (selection ? selection.to - selection.from : 0);
+const dot = () => last(notes.dotted(lengthNow()) || lengthNow());
+$('dot').onclick = dot;
+$('push').onclick = () => {
+  push = !push;
+  setPress($('push'), push);
 };
+// The keys stay with the staff when a button of the inspector is pressed.
+$('inspector').onmousedown = (e) => {
+  if (e.target.closest('button')) e.preventDefault();
+};
+const sing = (on) => {
+  const word = $('lyric').value.trim();
+  act(notes.worded, word);
+  if (on) {
+    selection = notes.step(score, selection, 1);
+    inspect();
+    $('lyric').select();
+  }
+};
+$('lyric').onchange = () => sing(false);
+// As in notation programs: Space goes on to the next note, a hyphen says the word does too.
 $('lyric').onkeydown = (e) => {
   if (e.key === 'Enter') e.target.blur();
+  else if (e.key === ' ' || (e.key === '-' && e.target.value.trim())) {
+    e.preventDefault();
+    if (e.key === '-') e.target.value = e.target.value.trim() + '-';
+    sing(true);
+  }
 };
-$('length').onchange = () => edit((_, n) => (n.length = +$('length').value));
-$('start').onchange = () => move(+$('start').value);
-$('remove').onclick = () => edit((s) => s.parts[selection.p].notes.splice(selection.i, 1), null);
+$('length').onchange = () => last(+$('length').value);
+$('start').onchange = () => act(notes.movedTo, +$('start').value);
+$('remove').onclick = () => act(notes.erased);
 
 function duration(length) {
-  return (
-    { 1: '1/16', 2: '1/8', 4: '1/4', 6: '3/8', 8: '1/2', 12: '3/4', 16: '1 bar' }[length] ||
-    length + '/16'
-  );
+  const said = notes.lengthName(length);
+  return said[0].toUpperCase() + said.slice(1);
 }
 
-// The first note takes its whole voice along, recordings included, unless it is moved `alone`.
-function move(start, alone = false) {
-  const { p, i } = selection;
-  if (i === 0 && !alone) {
-    const next = shiftVoice(score, p, start);
-    if (!next) {
-      msg('That would leave the song.');
-      inspect();
-    } else if (start !== current().start) save(next, selection);
-    return;
-  }
-  const target = place(score.parts[p].notes, i, start, current().length, total());
-  if (!target) {
-    msg(
-      start < 0 || start >= total()
-        ? 'That would leave the song.'
-        : 'That spot is taken. Choose an open beat or shorten the preceding note.',
-    );
-    inspect();
-    return;
-  }
-  if (start === current().start) return;
-  edit(
-    (s) => {
-      const notes = s.parts[p].notes;
-      const [note] = notes.splice(i, 1);
-      notes.splice(target.at, 0, { ...note, start, length: target.length });
-    },
-    { p, i: target.at },
-  );
+// The handle at the end of the one note or rest that is picked, dragged for its length.
+const handle = el('div', { id: 'handle', hidden: true, title: 'Drag for its length' });
+$('scroll').append(handle);
+const barOf = (p, tick) =>
+  document.querySelector('#staff .staff[data-part="' + p + '"][data-bar="' + Math.floor(tick / 16) + '"]');
+function placeHandle() {
+  const one = selection && notes.notesIn(score, selection).length < 2;
+  const ends = one && barOf(selection.p, selection.to - 1),
+    starts = one && barOf(selection.p, selection.from);
+  handle.hidden = !ends || !starts;
+  if (handle.hidden) return;
+  const [a, b] = [geometry(starts), geometry(ends)];
+  const box = $('scroll').getBoundingClientRect(),
+    x = b.ticks[selection.to - b.from];
+  // On a line of its own when what it ends began on the line before.
+  const from = a.top === b.top ? a.ticks[selection.from - a.from] : b.ticks[0];
+  handle.style.left = x - box.left + $('scroll').scrollLeft + 'px';
+  handle.style.top = b.top - 2.4 * b.gap - box.top + $('scroll').scrollTop + 'px';
+  handle.style.setProperty('--reach', Math.max(0, x - from) + 'px');
 }
 
 const bubble = el('div', { id: 'bubble', hidden: true });
@@ -347,22 +460,15 @@ document.body.append(bubble, marker);
 function hidePreview() {
   bubble.hidden = marker.hidden = true;
 }
-function preview(grid, start, pitch, target, whole = false) {
+function preview(grid, start, pitch, text, ok = true) {
   const x = grid.ticks[start - grid.from],
     y = grid.yAt(pitch);
   marker.hidden = bubble.hidden = false;
-  marker.classList.toggle('blocked', !target);
+  marker.classList.toggle('blocked', !ok);
   marker.style.left = x + 'px';
   marker.style.top = y + 'px';
   marker.style.fontSize = grid.gap + 'px';
-  bubble.textContent =
-    beatName(start) +
-    ' · ' +
-    (whole
-      ? 'whole melody'
-      : target
-        ? name(pitch) + ' · ' + duration(target.length)
-        : 'Occupied');
+  bubble.textContent = text;
   bubble.style.left =
     Math.max(4, Math.min(innerWidth - bubble.offsetWidth - 4, x - bubble.offsetWidth / 2)) + 'px';
   bubble.style.top = Math.max(4, Math.min(y, grid.top) - 38) + 'px';
@@ -371,21 +477,19 @@ function preview(grid, start, pitch, target, whole = false) {
 // SVG whitespace belongs to the outer SVG. Choose the nearest staff, never
 // a different voice just because its ledger lines reach into this space.
 function insertion(e) {
-  if (e.target.closest('.note,.clef,.meterSig,.barLine,.tie')) return;
-  const rest = e.target.closest('.rest');
+  if (e.target.closest('.note,.rest,.clef,.meterSig,.barLine,.tie,#handle')) return;
   const staves = all('#staff .staff');
   if (!staves.length) return;
-  const staff = rest?.closest('.staff') || staffAt(e.clientX, e.clientY);
+  const staff = staffAt(e.clientX, e.clientY);
   const p = +staff.dataset.part,
     grid = geometry(staff);
   if (
-    !rest &&
-    (Math.abs(e.clientY - grid.center) > 4.5 * grid.gap ||
-      e.clientX < grid.ticks[0] - grid.gap ||
-      e.clientX > grid.ticks[16] + grid.gap)
+    Math.abs(e.clientY - grid.center) > 4.5 * grid.gap ||
+    e.clientX < grid.ticks[0] - grid.gap ||
+    e.clientX > grid.ticks[16] + grid.gap
   )
     return;
-  const start = rest ? +rest.dataset.start : grid.from + nearest(grid.ticks, e.clientX);
+  const start = grid.from + nearest(grid.ticks, e.clientX);
   const target = place(score.parts[p].notes, -1, start, +$('entry').value, total());
   return { p, grid, start, pitch: grid.pitchAt(e.clientY), target };
 }
@@ -408,12 +512,13 @@ function addNote({ p, start, pitch, target }) {
   sound.unlock().then(() => sound.ping(pitch));
   edit((s) => s.parts[p].notes.splice(target.at, 0, { pitch, start, length: target.length, word: '' }), {
     p,
-    i: target.at,
+    from: start,
+    to: start + target.length,
   });
 }
 
-$('staff').onpointerdown = (e) => {
-  if (e.button !== 0 || !e.isPrimary || writing || busy || drag) return;
+$('scroll').onpointerdown = (e) => {
+  if (e.button !== 0 || !e.isPrimary || busy || drag) return;
   const staff = e.target.closest('.staff');
   if (e.target.closest('.clef')) {
     const picker = all('.clef-select')[+staff.dataset.part];
@@ -421,67 +526,112 @@ $('staff').onpointerdown = (e) => {
     picker.showPicker?.();
     return;
   }
-  const g = e.target.closest('.note');
-  const insert = g ? null : insertion(e);
-  if (!g && !insert) return;
+  const byHandle = e.target === handle,
+    sign = e.target.closest('.note,.rest');
+  const insert = byHandle || sign ? null : insertion(e);
+  if (!byHandle && !sign && !insert) return;
   e.preventDefault();
   document.activeElement.blur();
   hidePreview();
-  if (writing) return;
   msg();
   const origin = { x: e.clientX, y: e.clientY, id: e.pointerId };
-  if (g) {
-    selection = { p: +g.dataset.part, i: +g.dataset.index };
+  if (byHandle) {
+    drag = { ...origin, sel: selection, axis: 'length', end: selection.to };
+  } else if (sign) {
+    const p = +sign.dataset.part,
+      n = score.parts[p]?.notes[+sign.dataset.index];
+    const start = +sign.dataset.start;
+    const pressed = n ? notes.pick(p, n) : { p, from: start, to: start + +sign.dataset.length };
+    if (e.shiftKey && selection?.p === p) {
+      selection = {
+        p,
+        from: Math.min(selection.from, pressed.from),
+        to: Math.max(selection.to, pressed.to),
+      };
+      inspect();
+      return;
+    }
+    // A press on one of several picked notes takes hold of them all.
+    const several =
+      selection?.p === p &&
+      pressed.from >= selection.from &&
+      pressed.to <= selection.to &&
+      notes.notesIn(score, selection).length > 1;
+    if (!several) selection = pressed;
     inspect();
-    const { pitch, start } = current();
-    sound.unlock().then(() => {
-      if (!running) sound.ping(pitch);
-    });
+    if (!n) return;
+    heard(pressed);
+    const lead = notes.notesIn(score, selection)[0];
     // A note tied over a barline moves by its first notehead's bar.
-    const own = '.staff[data-part="' + selection.p + '"][data-bar="' + Math.floor(start / 16) + '"]';
-    drag = { ...origin, grid: geometry(document.querySelector('#staff ' + own)), pitch, start };
+    drag = { ...origin, sel: selection, grid: geometry(barOf(p, lead.start)), lead, by: 0, start: lead.start };
   } else {
     drag = { ...origin, insert };
   }
-  $('staff').setPointerCapture(e.pointerId);
+  $('scroll').setPointerCapture(e.pointerId);
 };
 
-$('staff').onpointermove = (e) => {
+$('scroll').onpointermove = (e) => {
   if (!drag) {
-    if (busy || writing || e.pointerType === 'touch') return hidePreview();
+    if (busy || e.pointerType === 'touch') return hidePreview();
     const pos = insertion(e);
-    if (pos?.target) preview(pos.grid, pos.start, pos.pitch, pos.target);
+    if (pos?.target)
+      preview(
+        pos.grid,
+        pos.start,
+        pos.pitch,
+        beatName(pos.start) + ' · ' + name(pos.pitch) + ' · ' + duration(pos.target.length),
+      );
     else hidePreview();
     return;
   }
   if (drag.id !== e.pointerId) return;
   const dx = e.clientX - drag.x,
     dy = drag.y - e.clientY;
-  if (!drag.axis && Math.max(Math.abs(dx), Math.abs(dy)) < 5) return;
+  if (!drag.moved && Math.max(Math.abs(dx), Math.abs(dy)) < 5) return;
+  drag.moved = true;
   if (drag.insert) return cancelDrag();
   // The first deliberate movement chooses the axis, so a timing edit never retunes a note.
   drag.axis ||= Math.abs(dx) > Math.abs(dy) ? 'time' : 'pitch';
-  const n = current(),
-    grid = drag.grid;
+  const { p, from } = drag.sel;
+  if (drag.axis === 'length') {
+    const over = geometry(staffAt(e.clientX, e.clientY, p));
+    let tick = 1;
+    for (let i = 2; i <= 16; i++)
+      if (Math.abs(over.ticks[i] - e.clientX) < Math.abs(over.ticks[tick] - e.clientX)) tick = i;
+    drag.end = Math.max(from + 1, over.from + tick);
+    const at = Math.max(over.from, Math.min(drag.end, over.from + 16));
+    preview(over, at, current()?.pitch ?? over.pitchAt(over.center), duration(drag.end - from));
+    return;
+  }
+  const { lead, grid } = drag;
   if (drag.axis === 'time') {
     // Within its bar a note moves by how far you drag. In another bar it goes where you point.
-    const over = geometry(staffAt(e.clientX, e.clientY, selection.p));
+    const over = geometry(staffAt(e.clientX, e.clientY, p));
     drag.start =
       over.from === grid.from
-        ? grid.from + shifted(grid.ticks, n.start - grid.from, dx)
+        ? grid.from + shifted(grid.ticks, lead.start - grid.from, dx)
         : over.from + nearest(over.ticks, e.clientX);
     drag.alone = e.altKey;
-    const whole = selection.i === 0 && !drag.alone && score.parts[selection.p].notes.length > 1;
-    const target = whole
-      ? shiftVoice(score, selection.p, drag.start)
-      : place(score.parts[selection.p].notes, selection.i, drag.start, n.length, total());
-    preview(over, drag.start, n.pitch, target, whole && target);
+    let ok = true;
+    try {
+      notes.movedTo(score, drag.sel, drag.start, drag.alone);
+    } catch {
+      ok = false;
+    }
+    const whole = lead === score.parts[p].notes[0] && !drag.alone && score.parts[p].notes.length > 1;
+    preview(
+      over,
+      drag.start,
+      lead.pitch,
+      beatName(drag.start) + (ok ? (whole ? ' · whole melody' : '') : ' · Occupied'),
+      ok,
+    );
   } else {
-    const pitch = Math.max(24, Math.min(96, n.pitch + Math.round(dy / 9)));
-    if (pitch !== drag.pitch) sound.ping(pitch);
-    drag.pitch = pitch;
+    const pitch = Math.max(24, Math.min(96, lead.pitch + Math.round(dy / 9)));
+    if (pitch - lead.pitch !== drag.by) sound.ping(pitch);
+    drag.by = pitch - lead.pitch;
     $('pitch').value = name(pitch);
-    preview(grid, n.start, pitch, n);
+    preview(grid, lead.start, pitch, name(pitch));
   }
 };
 function cancelDrag() {
@@ -489,20 +639,22 @@ function cancelDrag() {
   hidePreview();
   inspect();
 }
-$('staff').onpointerup = (e) => {
+$('scroll').onpointerup = (e) => {
   if (drag?.id !== e.pointerId) return;
-  const { insert, axis, start, pitch, alone } = drag;
+  const { insert, moved, axis, sel, start, by, alone, end } = drag;
   drag = null;
   hidePreview();
-  if (insert) addNote(insert);
-  else if (axis === 'time') move(start, alone);
-  else if (axis === 'pitch' && pitch !== current().pitch) edit((_, n) => (n.pitch = pitch));
-  else inspect();
+  if (insert) return addNote(insert);
+  selection = sel;
+  if (moved && axis === 'time') act(notes.movedTo, start, alone);
+  else if (moved && axis === 'pitch') act(notes.transposed, by);
+  else if (moved && axis === 'length') act(notes.lasting, end - sel.from, push);
+  inspect();
 };
-$('staff').onpointercancel = $('staff').onlostpointercapture = (e) => {
+$('scroll').onpointercancel = $('scroll').onlostpointercapture = (e) => {
   if (e.pointerId === drag?.id) cancelDrag();
 };
-$('staff').onpointerleave = () => {
+$('scroll').onpointerleave = () => {
   if (!drag) hidePreview();
 };
 window.addEventListener('scroll', hidePreview, true);
@@ -579,7 +731,7 @@ all('[data-mode]').forEach(
       mode = b.dataset.mode;
       all('[data-mode]').forEach((x) => setPress(x, x === b));
       $('hint').textContent =
-        'Click a rest or space to add. Drag sideways for time, up or down for pitch. The first note moves the whole melody (hold Option for it alone).' +
+        'Click a note or rest to change it, open staff to add one. Drag up or down for pitch, sideways for time; the first note moves the whole melody (hold Option for it alone).' +
         (mode === 'takes' ? ' Hear edits in Keys.' : '');
       if (running) start();
     }),
@@ -593,24 +745,77 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') cancelDrag();
     return;
   }
-  if (!score || busy || writing || e.target.matches('input,select,textarea,[contenteditable]')) return;
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-    e.preventDefault();
-    $(e.shiftKey ? 'redo' : 'undo').click();
-  } else if (e.code === 'Space') {
-    e.preventDefault();
-    $('play').click();
-  } else if (current() && ['ArrowLeft', 'ArrowRight'].includes(e.key)) {
-    e.preventDefault();
-    move(current().start + (e.key === 'ArrowLeft' ? -1 : 1), e.altKey);
-  } else if (current() && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
-    e.preventDefault();
-    tune((e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 12 : 1));
-  } else if (current() && ['Delete', 'Backspace'].includes(e.key)) {
-    e.preventDefault();
-    $('remove').click();
-  }
+  if (!score || busy || e.target.closest('dialog,input,select,textarea,[contenteditable]')) return;
+  if (staffKey(e)) e.preventDefault();
 });
+const LENGTHS = { 3: 1, 4: 2, 5: 4, 6: 8, 7: 16 };
+let clipping = [];
+// The keys of notation programs. Answers whether the key was one.
+function staffKey(e) {
+  const command = e.metaKey || e.ctrlKey,
+    key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (command && key === 'z') {
+    $(e.shiftKey ? 'redo' : 'undo').click();
+    return true;
+  }
+  if (e.code === 'Space') {
+    $('play').click();
+    return true;
+  }
+  if (command && key === 'a' && score.parts.length) {
+    selection = { p: selection?.p ?? 0, from: 0, to: total() };
+    inspect();
+    return true;
+  }
+  if (!selection) return false;
+  const found = notes.notesIn(score, selection);
+  if (command) {
+    if ((key === 'c' || key === 'x') && found.length) {
+      clipping = notes.copied(score, selection);
+      if (key === 'x') act(notes.erased);
+    } else if (key === 'v') act(notes.written, clipping);
+    else if (key === 'l' && current()) $('lyric').select();
+    else return false;
+    return true;
+  }
+  if (key === 'ArrowUp' || key === 'ArrowDown') tune((key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 12 : 1));
+  else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+    const by = key === 'ArrowRight' ? 1 : -1;
+    // With Option in time; with Option and Shift the first note alone.
+    if (e.altKey) {
+      if (found.length) act(notes.movedTo, found[0].start + by, e.shiftKey);
+    } else {
+      selection = (e.shiftKey ? notes.stretch : notes.step)(score, selection, by);
+      inspect();
+      document.querySelector('#staff .sel')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (!e.shiftKey) heard();
+    }
+  } else if (e.altKey) return false;
+  else if (LENGTHS[key]) last(LENGTHS[key]);
+  else if (key === '.') dot();
+  else if (key === '[' || key === ']') {
+    const length = lengthNow() + (key === ']' ? 1 : -1);
+    if (length > 0) act(notes.lasting, length, push);
+  } else if (['Delete', 'Backspace', '0'].includes(key)) act(notes.erased);
+  else if (key === 'Escape') {
+    selection = null;
+    inspect();
+  } else {
+    const pitch = key.length === 1 ? notes.lettered(score, selection, key) : null;
+    if (pitch === null) return false;
+    if (found.length) {
+      selection = notes.pick(selection.p, found[0]);
+      act(notes.transposed, pitch - found[0].pitch);
+      heard();
+    } else if (act(notes.written, [{ pitch, start: 0, length: +$('entry').value, word: '' }])) {
+      heard();
+      // The next letter goes after it.
+      selection = { p: selection.p, from: selection.to, to: 2 * selection.to - selection.from };
+      inspect();
+    }
+  }
+  return true;
+}
 function draw() {
   const pos = sound.position();
   if (pos === null && running) playIcon(false);
@@ -718,16 +923,16 @@ function showTake() {
 $('library').onchange = showTake;
 // A take holds as many bars as the song had when it was sung.
 const clipsOf = (item) => [{ audio: item.audio, at: 0, start: 0, bars: item.bars }];
-async function addPart(notes, clips = []) {
+async function addPart(line, clips = []) {
   const p = score.parts.length;
   if (p >= 12) throw Error('This version supports up to twelve voices.');
   const ok = await edit(
-    (s) => s.parts.push({ notes, clips, name: 'Voice ' + (p + 1) }),
-    notes.length ? { p, i: 0 } : null,
+    (s) => s.parts.push({ notes: line, clips, name: 'Voice ' + (p + 1) }),
+    line.length ? notes.pick(p, line[0]) : null,
   );
   if (ok) {
     selectTab('rec');
-    if (notes.length) {
+    if (line.length) {
       $('line').value = '';
       $('words').value = '';
     }
@@ -775,7 +980,7 @@ $('writeAdd').onclick = async () => {
   }
 };
 async function capture(action, file) {
-  if (busy || writing || launching) return;
+  if (busy || sending || launching) return;
   msg();
   stop();
   setBusy(true);
@@ -837,41 +1042,111 @@ $('listen').onplay = () => stop();
 document.onclick = (e) => {
   if (!e.target.closest('#export') || e.target.closest('.menu')) $('export').open = false;
 };
+// Edits made elsewhere (by Pi, in another window) show within a second, and join what Undo takes back.
 async function refresh() {
-  if (
-    busy ||
-    writing ||
-    drag ||
-    !score ||
-    document.activeElement.matches('input,textarea,select,[contenteditable]')
-  )
-    return;
+  if (busy || sending || drag || !score || document.hidden || $('songs').open) return;
+  if (document.activeElement.matches('input,textarea,[contenteditable]')) return;
   const rev = await request('revision');
-  if (!busy && !writing && rev !== revision) {
-    const data = await request('score');
-    if (busy || writing) return;
-    stop();
-    selection = solo = null;
+  if (busy || sending || drag || rev === revision) return;
+  const data = await request('score');
+  if (busy || sending || drag || data.revision === revision) return;
+  const prior = score;
+  remember(prior);
+  redo.length = 0;
+  if (prior.parts.length !== data.score.parts.length) {
+    solo = selection = null;
     muted.clear();
-    undo.length = redo.length = 0;
-    paint(data);
   }
+  paint(data);
+  if (running) await start();
 }
-window.addEventListener('focus', () => refresh().catch(error));
+let away = false;
+async function follow() {
+  try {
+    await refresh();
+    if (away) $('saved').textContent = 'Saved locally';
+    away = false;
+  } catch {
+    away = true;
+    $('saved').textContent = 'Earworms isn’t running';
+  }
+  setTimeout(follow, 1000);
+}
+setTimeout(follow, 1000);
 window.addEventListener('pagehide', () => {
   sound.finish(true);
   stop();
 });
 for (const a of all('#export a')) a.href += '?song=' + song;
-$('song').onchange = () => (location.search = '?song=' + $('song').value);
+$('song').onchange = () => goTo($('song').value);
 $('newSong').onclick = async () => {
   try {
-    const made = await request('songs', 'POST', '{}');
-    location.search = '?song=' + made.song;
+    goTo((await request('songs', 'POST', '{}')).song);
   } catch (e) {
     error(e);
   }
 };
+for (const id of ['loopFrom', 'loopTo'])
+  $(id).onchange = () => {
+    if (running) start();
+  };
+
+// The rhythm of a draft is as right as its tempo: tap it, and the recording is heard again at that.
+let taps = [];
+$('tap').onclick = (e) => {
+  const now = e.timeStamp;
+  if (now - taps.at(-1) > 2500) taps = [];
+  taps.push(now);
+  taps = taps.slice(-9);
+  const bpm = taps.length > 1 ? Math.round((60000 * (taps.length - 1)) / (now - taps[0])) : 0;
+  const good = taps.length >= 4 && bpm >= 45 && bpm <= 200;
+  $('tap').textContent = bpm ? bpm + ': keep tapping' : 'Keep tapping';
+  $('redraft').hidden = !good;
+  $('redraft').textContent = 'Draft it again at ' + bpm;
+  $('redraft').dataset.bpm = bpm;
+};
+$('redraft').onclick = async () => {
+  if (busy || sending) return;
+  stop();
+  msg();
+  $('redraft').disabled = true;
+  $('saved').textContent = 'Listening again…';
+  try {
+    const prior = score;
+    const data = await request(
+      'songs/' + song + '/redraft',
+      'POST',
+      JSON.stringify({ revision, bpm: +$('redraft').dataset.bpm }),
+    );
+    remember(prior);
+    redo.length = 0;
+    selection = null;
+    paint(data);
+    taps = [];
+    $('redraft').hidden = true;
+    $('tap').textContent = 'Tap the tempo';
+  } catch (e) {
+    $('saved').textContent = 'Saved locally';
+    error(e);
+  } finally {
+    $('redraft').disabled = false;
+  }
+};
+$('keepVersion').onclick = async () => {
+  try {
+    const home = await fetch('/api/score?song=' + about.version_of).then((r) => r.json());
+    const res = await fetch('/api/score?song=' + about.version_of, {
+      method: 'PUT',
+      headers: { 'X-Earworms': 'local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: home.revision, score: { ...score, title: home.score.title } }),
+    });
+    if (!res.ok) throw Error('The first song could not be changed. Try again.');
+    goTo(about.version_of);
+  } catch (e) {
+    error(e);
+  }
+};
+songsPanel({ request, goTo, askPi: inPi ? askPi : null, song, pause: stop });
 request('songs')
   .then((songs) =>
     choices(
@@ -883,7 +1158,8 @@ request('songs')
   .catch(error);
 request('score')
   .then((data) => {
-    selection = data.score.parts[0]?.notes.length ? { p: 0, i: 0 } : null;
+    const [first] = data.score.parts[0]?.notes ?? [];
+    selection = first ? notes.pick(0, first) : null;
     paint(data);
     if (score.parts[0]?.notes.length) $('rhythm').value = '0';
     selectTab('rec');

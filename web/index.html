@@ -24,6 +24,7 @@
         </div>
         <select id="song" aria-label="Song" title="Your songs"></select>
         <button id="newSong" class="flat">New song</button>
+        <button id="openSongs" class="flat">All songs</button>
         <span class="saved" id="saved">Opening…</span>
         <button id="undo" aria-label="Undo" title="Undo (⌘Z)" class="icon" disabled>
           <svg
@@ -89,6 +90,15 @@
           /><span>bars of</span><strong>4/4</strong>
         </div>
       </div>
+      <div class="drafting" id="again" hidden>
+        <span>Drafted from your recording. If the rhythm looks wrong, tap along to Voices.</span>
+        <button id="tap" class="flat">Tap the tempo</button>
+        <button id="redraft" class="flat" hidden></button>
+      </div>
+      <div class="drafting" id="version" hidden>
+        <span>This is a version of another song.</span>
+        <button id="keepVersion" class="flat">Keep this version</button>
+      </div>
       <div class="layout">
         <section class="sheet">
           <div class="transport">
@@ -109,6 +119,10 @@
                 <path d="M3 11V9a4 4 0 0 1 4-4h13m-4-4 4 4-4 4m5 4v2a4 4 0 0 1-4 4H4m4-4-4 4 4 4" /></svg
               >Loop
             </button>
+            <span id="heard" hidden
+              ><label>Bars <input id="loopFrom" type="number" min="1" placeholder="1" aria-label="First bar to play" /></label
+              ><label>to <input id="loopTo" type="number" min="1" placeholder="end" aria-label="Last bar to play" /></label
+            ></span>
             <div id="beats" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
             <div class="switch" aria-label="Playback">
               <button
@@ -137,12 +151,27 @@
               </select></label
             >
             <div class="hint" id="hint">
-              Click a rest or empty staff. Drag sideways for timing, up or down for pitch. The first note moves
-              the whole melody (hold Option for it alone).
+              Click a note or rest to change it, open staff to add one. Drag up or down for pitch, sideways for
+              time; the first note moves the whole melody (hold Option for it alone).
             </div>
           </div>
           <div id="inspector">
             <span id="selection" class="label">Select a note</span>
+            <div class="lengths" role="group" aria-label="Length">
+              <button data-length-key="1" aria-label="16th" title="16th (3)"><svg viewBox="0 0 14 22" width="14" height="22" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><ellipse cx="5" cy="18" rx="3.9" ry="2.7" fill="currentColor" transform="rotate(-20 5 18)" /><path d="M8.9 17V2" /><path d="M8.9 2c.4 3 4 3.6 3.2 8" /><path d="M8.9 6.5c.4 3 4 3.6 3.2 8" /></svg></button>
+              <button data-length-key="2" aria-label="8th" title="8th (4)"><svg viewBox="0 0 14 22" width="14" height="22" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><ellipse cx="5" cy="18" rx="3.9" ry="2.7" fill="currentColor" transform="rotate(-20 5 18)" /><path d="M8.9 17V2" /><path d="M8.9 2c.4 3 4 3.6 3.2 8" /></svg></button>
+              <button data-length-key="4" aria-label="Quarter" title="Quarter (5)"><svg viewBox="0 0 14 22" width="14" height="22" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><ellipse cx="5" cy="18" rx="3.9" ry="2.7" fill="currentColor" transform="rotate(-20 5 18)" /><path d="M8.9 17V2" /></svg></button>
+              <button data-length-key="8" aria-label="Half" title="Half (6)"><svg viewBox="0 0 14 22" width="14" height="22" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><ellipse cx="5" cy="18" rx="3.9" ry="2.7" fill="none" transform="rotate(-20 5 18)" /><path d="M8.9 17V2" /></svg></button>
+              <button data-length-key="16" aria-label="Whole" title="Whole (7)"><svg viewBox="0 0 14 22" width="14" height="22" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><ellipse cx="5" cy="18" rx="3.9" ry="2.7" fill="none" transform="rotate(-20 5 18)" /></svg></button>
+              <button id="dot" title="Dotted (.)" aria-pressed="false">Dot</button>
+              <button
+                id="push"
+                aria-pressed="false"
+                title="On: a new length moves everything after it along. Off: the rest of the line stays on its beats, and on your recording."
+              >
+                Push
+              </button>
+            </div>
             <div class="controls">
               <label
                 >Pitch
@@ -156,6 +185,16 @@
               <label>Length<select id="length"></select></label>
               <button class="flat" id="remove">Delete</button>
             </div>
+            <details class="keys">
+              <summary>Keys</summary>
+              <ul>
+                <li>↑ ↓ a semitone, with Shift an octave. A to G sets the pitch, or writes a note on a rest.</li>
+                <li>3 4 5 6 7: 16th, 8th, quarter, half, whole. A dot (.) dots it. [ and ] change it by a 16th.</li>
+                <li>← → the note before or after, with Shift to pick several, with Option to move in time.</li>
+                <li>Backspace or 0 leaves a rest. ⌘C ⌘X ⌘V copy, cut, paste. ⌘A the whole voice.</li>
+                <li>⌘L the lyric: Space goes on to the next note, a hyphen carries the word over.</li>
+              </ul>
+            </details>
           </div>
         </section>
         <aside>
@@ -224,10 +263,30 @@
       </div>
       <footer>
         <span
-          >Space to play &nbsp; · &nbsp; ← → to shift &nbsp; · &nbsp; ↑ ↓ to tune &nbsp; · &nbsp; ⌘Z to
-          undo</span
+          >Space to play &nbsp; · &nbsp; ← → to go along &nbsp; · &nbsp; ↑ ↓ to tune &nbsp; · &nbsp; 3 to 7 for length
+          &nbsp; · &nbsp; ⌘Z to undo</span
         ><span>Recordings stay on this device</span>
       </footer>
     </main>
+    <dialog id="songs" aria-label="All songs">
+      <div class="songs-top">
+        <h2>All songs</h2>
+        <button id="closeSongs" class="flat">Close</button>
+      </div>
+      <div class="songs-add">
+        <button id="singNew" class="primary">Sing a new one</button>
+        <label class="flat add-files"
+          >Add recordings<input id="addFiles" type="file" accept="audio/*,.m4a,.qta,.caf" multiple
+        /></label>
+        <form id="scrap">
+          <input id="scrapLine" maxlength="4000" placeholder="A line, a title, a bad idea…" aria-label="A line" />
+          <button class="flat">Add</button>
+        </form>
+      </div>
+      <div id="waiting" hidden></div>
+      <p id="songsSay" role="status"></p>
+      <ul id="songList"></ul>
+      <button id="showShelf" class="flat" hidden></button>
+    </dialog>
   </body>
 </html>

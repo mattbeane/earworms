@@ -352,3 +352,10 @@ def test_a_recording_can_lie_later_than_its_bars():
     assert Clip.model_validate_json(clip.model_dump_json()).offset == 2
     # Songs from before recordings could move.
     assert Clip.model_validate({"audio": "a" * 32 + ".wav"}).offset == 0
+
+
+def test_only_pages_of_this_computer_may_frame_it(client):
+    policy = client.get("/").headers["Content-Security-Policy"]
+    ancestors = policy.split("frame-ancestors ")[1].split(";")[0].split()
+    assert "'self'" in ancestors and "http://127.0.0.1:*" in ancestors
+    assert all(a == "'self'" or "127.0.0.1" in a or "localhost" in a for a in ancestors)

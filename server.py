@@ -184,7 +184,9 @@ async def local(request: Request, call_next):
     r.headers["Cache-Control"] = "no-store"
     r.headers["Permissions-Policy"] = "microphone=(self)"
     r.headers["Content-Security-Policy"] = (
-        "default-src 'self'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'"
+        "default-src 'self'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; "
+        # Pi shows this page inside its own, from an address on this computer. Nobody else may.
+        "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://*.localhost:*"
     )
     return r
 

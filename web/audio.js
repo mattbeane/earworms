@@ -4,6 +4,7 @@ let ctx,
   duration,
   playing = false,
   repeat,
+  range = null,
   source,
   recording;
 const audio = new Map();
@@ -85,6 +86,15 @@ async function mix(score, mode, muted, solo) {
 export function position() {
   if (!playing) return null;
   const elapsed = ctx.currentTime - startTime;
+  if (range) {
+    // Where in the whole song some bars of it are, over and over or once.
+    const length = range.to - range.from;
+    if (elapsed >= length && !repeat) {
+      stop();
+      return null;
+    }
+    return (range.from + (Math.max(0, elapsed) % length)) / duration;
+  }
   if (elapsed >= duration && !repeat) {
     stop();
     return null;
@@ -96,7 +106,7 @@ export function stop() {
   source = null;
   playing = false;
 }
-function run(buffer, when, loop) {
+function run(buffer, when, loop, bars = null) {
   startTime = when;
   duration = buffer.duration;
   repeat = loop;
@@ -104,14 +114,23 @@ function run(buffer, when, loop) {
   source.buffer = buffer;
   source.loop = loop;
   source.connect(ctx.destination);
-  source.start(when);
+  range = bars && {
+    from: (bars.from / bars.of) * buffer.duration,
+    to: (bars.to / bars.of) * buffer.duration,
+  };
+  if (range) {
+    source.loopStart = range.from;
+    source.loopEnd = range.to;
+    if (loop) source.start(when, range.from);
+    else source.start(when, range.from, range.to - range.from);
+  } else source.start(when);
   playing = true;
 }
 export async function play(options) {
   await unlock();
   stop();
   const buffer = await mix(...options.mix);
-  run(buffer, ctx.currentTime + 0.025, options.loop);
+  run(buffer, ctx.currentTime + 0.025, options.loop, options.bars);
 }
 export function wav(samples, sr) {
   const b = new ArrayBuffer(44 + samples.length * 2),

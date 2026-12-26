@@ -13,19 +13,31 @@ uv run python server.py
 
 Open [the score in Chrome](http://127.0.0.1:4177). Leave the server running. The app binds to loopback. Use wired headphones to reduce bleed and recording delay. A new checkout opens an empty score. Set the tempo before adding audio. It locks while any recorded part is in the score.
 
-**Songs** are in the menu at the top. **New song** starts an empty one. Set its length in bars beside the tempo. You can lengthen a song at any time, and it will not cut bars that hold music.
+**Songs** are in the menu at the top. **All songs** lists them, with the recordings waiting in the inbox. There you can also sing a new one without a tempo, add recordings, type a line, or shelve a song. Recordings dropped anywhere on the page become songs. **New song** starts an empty one. Set its length in bars beside the tempo. You can lengthen a song at any time, and it will not cut bars that hold music.
+
+**If a draft's rhythm looks wrong,** tap along to Voices with **Tap the tempo**, then draft it again at that tempo.
 
 **Record** plays the song once so you can listen, then records each repeat as a separate take, as long as the song. Choose **Use my own** to estimate pitch, rhythm and words, or match a part to reuse its rhythm and lyrics. Click **Finish take** to stop early. Cancel discards that recording session. Under **Takes**, listen alone or against the loop and add the pass you like. The latest 80 saved takes appear here. Imports use the length of the song after leading silence.
 
 **Write** accepts typed or dictated pitches with octave numbers, such as `C3 E3 G3`. Choose a part to copy its timing, or choose Free rhythm for eighth notes. In Free rhythm, `C3/4 E3/8` sets individual lengths. You can also request a fixed interval, such as *an octave above the first part*. The parser recognizes unison, semitone, minor or major third, fourth, fifth and octave. Inspect dictated text before applying. It does not interpret arbitrary prose.
 
-**Edit timing** by dragging left or right. Use ← and → to shift one sixteenth at a time. The preview shows the beat, pitch and resulting length. Drag into another bar to move it there. If the next note or the end of the song gets in the way, only the note you move gets shorter. You cannot drop a note on an occupied beat. Press Escape to cancel a drag.
+**Edit as in MuseScore or Sibelius.** Click a note or a rest to pick it, and Shift-click to pick several.
 
-**Move a whole melody** by its first note: drag it, or use ← and →, and the rest of that voice follows with its recording, so voice and notation stay together. The song grows if it has to. Hold Option to move the first note alone.
+| To change | Mouse | Keys |
+| --- | --- | --- |
+| Pitch | drag up or down | ↑ ↓, with Shift an octave; A to G |
+| Length, of a rest too | drag the handle above it, or the signs below the staff | 3 4 5 6 7 for 16th to whole, `.` dots, `[` `]` by a 16th |
+| Time | drag sideways, into another bar too | Option with ← → |
+| Which note | click | ← →, with Shift for several, ⌘A all |
+| Take out, write | Delete; click open staff | Backspace; a letter on a rest |
+| Lyrics | the Lyric field | ⌘L, Space for the next note, `-` carries the word over |
+| The rest | | ⌘C ⌘X ⌘V, ⌘Z ⇧⌘Z, Space plays |
 
-**Add notes** by clicking a rest or an open spot on the staff. Choose the duration under **Click to add**. The vertical position sets the pitch. To start from scratch choose **Write → Add a blank staff**.
+A longer note covers what follows it, and a shorter one leaves a rest. After a changed rest the next note comes in sooner or later and ends where it did. **Push** moves everything after it along instead, which takes a sung line off its recording. A note never lands where another starts.
 
-**Edit pitch** by dragging vertically or pressing ↑ and ↓ for semitones. Hold Shift with those keys to move an octave. Select a note to change its word, start or length. Use the clef menu under each voice to switch between automatic, treble, bass, alto and tenor. Changing clefs preserves pitches and carries over to MusicXML.
+**Move a whole melody** by its first note: the rest of that voice follows with its recording, so voice and notation stay together. The song grows if it has to. Hold Option while you drag to move the first note alone.
+
+Use the clef menu under each voice to switch between automatic, treble, bass, alto and tenor. Changing clefs preserves pitches and carries over to MusicXML. **Bars** beside Loop plays only those bars.
 
 Edit the title and voice names in place. Space toggles playback. Use M to mute and S to solo. Undo and redo apply to this browser session.
 
@@ -51,13 +63,13 @@ Expect to correct fast flutters inside one syllable, which are quicker than the 
 
 `POST /api/import?name=Fridge.m4a` with a recording as its body drafts a whole new song: the melody in tune with the singer, a tempo guessed from the rhythm and the lines that repeat, a syllable on each note, and as many bars as it needs. The grid follows a singer who drifts. The guess is most often wrong by half or double. `POST /api/songs/{song}/redraft` with `{"revision", "bpm", "pickup"}` drafts it again at the tempo you give. The same recording always makes the same song, and the original file is kept.
 
-`GET /api/waiting` lists recordings in `~/Music/Earworms Inbox` (or `EARWORMS_INBOX`), and in Voice Memos when macOS allows it. Voice Memos' folder needs Full Disk Access for the app that runs the server. `POST /api/waiting/{id}/import` takes one in without moving or changing the file. The Pi Roam plugin has a page for all of this.
+`GET /api/waiting` lists recordings in `~/Music/Earworms Inbox` (or `EARWORMS_INBOX`), and in Voice Memos when macOS allows it. Voice Memos' folder needs Full Disk Access for the app that runs the server. `POST /api/waiting/{id}/import` takes one in without moving or changing the file. The Pi Roam plugin shows this same page inside Pi. Only pages from this computer may frame it.
 
 ## Your files
 
 The browser sends audio only to the server on this computer. The server keeps score.json, prior score revisions, takes and the optional model under `.local/`, which Git ignores. The first song is at the top of that folder. Every other has a folder of its own in `songs/`. Removing a voice from the score leaves its take on disk. Back up the folder separately. Set `EARWORMS_DATA` to a different directory before starting the server to use another library. Set `EARWORMS_PORT` for another loopback port.
 
-To edit from Codex, read `GET /api/score`, modify the returned score object and send a JSON body containing `revision` and `score` to `PUT /api/score` with header `X-Earworms: local`. Add `?song=<id>` for a song other than the first (`GET /api/songs` lists them). Times are integer sixteenths from the start of the song, pitches are MIDI numbers. A 409 means the score changed. Re-read it and preserve the other edits. The app checks for external revisions on window focus. The UI and API never rewrite an existing audio file.
+To edit from Codex, read `GET /api/score`, modify the returned score object and send a JSON body containing `revision` and `score` to `PUT /api/score` with header `X-Earworms: local`. Add `?song=<id>` for a song other than the first (`GET /api/songs` lists them). Times are integer sixteenths from the start of the song, pitches are MIDI numbers. A 409 means the score changed. Re-read it and preserve the other edits. The app looks for external revisions every second and adds them to what Undo takes back. The UI and API never rewrite an existing audio file.
 
 ## Verify
 
