@@ -68,10 +68,10 @@ async function mix(score, mode, muted, solo) {
         for (const c of p.clips) {
           const data = (await load(c.audio)).getChannelData(0),
             bar = sr * 16 * tick,
-            from = Math.round(c.start * bar),
+            from = Math.round(c.start * bar - (c.offset || 0) * sr * tick),
             to = Math.round(c.at * bar),
             n = Math.min(Math.round(c.bars * bar), data.length - from, out.length - to);
-          for (let j = 0; j < n; j++) out[to + j] += data[from + j] * 0.72;
+          for (let j = Math.max(0, -from); j < n; j++) out[to + j] += data[from + j] * 0.72;
         }
       if (mode !== 'takes' || !p.clips.length)
         for (const n of p.notes) tine(out, n.start * tick, n.length * tick, n.pitch, 0.26);

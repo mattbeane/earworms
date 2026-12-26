@@ -31,6 +31,27 @@ export function place(notes, index, start, length, total = 16) {
   return { start, length: Math.min(length, end - start), at };
 }
 
+// The whole voice moved so that its first note starts at `start`, its recordings with it, the song longer if it has to be.
+// Null where it can't go. The score given stays as it was.
+export function shiftVoice(score, p, start) {
+  const first = score.parts[p].notes[0];
+  if (!first || !Number.isInteger(start) || start < 0) return null;
+  const by = start - first.start;
+  const next = structuredClone(score);
+  const part = next.parts[p];
+  for (const n of part.notes) n.start += by;
+  const last = part.notes.at(-1);
+  const bars = Math.max(score.bars, Math.ceil((last.start + last.length) / 16));
+  if (bars > 128) return null;
+  for (const c of part.clips) {
+    c.offset = (c.offset || 0) + by;
+    // A recording that ran to the end of the song still does.
+    if (c.at + c.bars === score.bars) c.bars += bars - score.bars;
+  }
+  next.bars = bars;
+  return next;
+}
+
 export function interpolate(anchors) {
   const ticks = Array(17);
   let left = 0;

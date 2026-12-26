@@ -345,3 +345,10 @@ def test_hears_a_real_recording():
     heard = [(n.word, n.pitch) for n in notes if n.word]
     words = ["Don't", "shit", "on", "the", "couch"]
     assert heard == list(zip(words * 2, [44, 45, 44, 44, 42, 38, 40, 39, 39, 37]))
+
+
+def test_a_recording_can_lie_later_than_its_bars():
+    clip = Clip(audio="a" * 32 + ".wav", bars=2, offset=2)
+    assert Clip.model_validate_json(clip.model_dump_json()).offset == 2
+    # Songs from before recordings could move.
+    assert Clip.model_validate({"audio": "a" * 32 + ".wav"}).offset == 0

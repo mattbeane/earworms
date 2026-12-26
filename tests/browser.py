@@ -112,7 +112,28 @@ def test_longer(page, path, url):
     page.wait_for_selector(".note[data-start='48']")
     assert [n["start"] for n in saved()["parts"][0]["notes"]][:2] == [0, 16]
     assert saved()["parts"][0]["notes"][2]["start"] >= 48
-    page.keyboard.press("ArrowRight")
+    # The first note takes the others along; with Option it goes alone.
+    head = page.locator('[data-index="0"].note use').first
+    starts = [n["start"] for n in saved()["parts"][0]["notes"]]
+    x, y = center(head)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 30, y, steps=5)
+    expect(page.locator("#bubble")).to_contain_text("whole melody")
+    page.mouse.up()
+    expect(page.locator("#start")).not_to_have_value("0")
+    by = saved()["parts"][0]["notes"][0]["start"]
+    assert by > 0 and [n["start"] for n in saved()["parts"][0]["notes"]] == [s + by for s in starts]
+    for _ in range(by):
+        now = int(page.locator("#start").input_value())
+        page.keyboard.press("ArrowLeft")
+        expect(page.locator("#start")).to_have_value(str(now - 1))
+    assert [n["start"] for n in saved()["parts"][0]["notes"]] == starts
+    page.keyboard.press("Alt+ArrowRight")
+    expect(page.locator("#start")).to_have_value("1")
+    assert [n["start"] for n in saved()["parts"][0]["notes"]] == [1, *starts[1:]]
+    page.keyboard.press("Alt+ArrowLeft")
+    expect(page.locator("#start")).to_have_value("0")
     page.fill("#bars", "2")
     page.locator("#bars").blur()
     expect(page.locator("#msg")).to_contain_text("music up to bar 4")

@@ -21,6 +21,8 @@ Open [the score in Chrome](http://127.0.0.1:4177). Leave the server running. The
 
 **Edit timing** by dragging left or right. Use ← and → to shift one sixteenth at a time. The preview shows the beat, pitch and resulting length. Drag into another bar to move it there. If the next note or the end of the song gets in the way, only the note you move gets shorter. You cannot drop a note on an occupied beat. Press Escape to cancel a drag.
 
+**Move a whole melody** by its first note: drag it, or use ← and →, and the rest of that voice follows with its recording, so voice and notation stay together. The song grows if it has to. Hold Option to move the first note alone.
+
 **Add notes** by clicking a rest or an open spot on the staff. Choose the duration under **Click to add**. The vertical position sets the pitch. To start from scratch choose **Write → Add a blank staff**.
 
 **Edit pitch** by dragging vertically or pressing ↑ and ↓ for semitones. Hold Shift with those keys to move an octave. Select a note to change its word, start or length. Use the clef menu under each voice to switch between automatic, treble, bass, alto and tenor. Changing clefs preserves pitches and carries over to MusicXML.

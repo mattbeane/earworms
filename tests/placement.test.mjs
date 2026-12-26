@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { place, staffPitch, staffStep, nearest, interpolate, shifted } from '../web/placement.js';
+import { place, staffPitch, staffStep, nearest, interpolate, shifted, shiftVoice } from '../web/placement.js';
 
 test('a sixteenth of space can be carved out without moving the next note', () => {
   const notes = [
@@ -52,4 +52,25 @@ test('horizontal movement follows uneven engraving with a small nudge for widely
   assert.equal(shifted(ticks, 0, -20), 0);
   assert.equal(shifted(ticks, 15, 60), 15);
   assert.equal(shifted(ticks, 0, 143), 4);
+});
+test('the first note takes the melody and its recording along, and the song grows for it', () => {
+  const clip = { audio: 'a', at: 0, start: 0, bars: 2, offset: 0 };
+  const score = {
+    bars: 2,
+    parts: [
+      { notes: [{ start: 0, length: 2 }, { start: 24, length: 6 }], clips: [clip] },
+      { notes: [{ start: 0, length: 4 }], clips: [] },
+    ],
+  };
+  const before = structuredClone(score);
+  const later = shiftVoice(score, 0, 2);
+  assert.deepEqual(later.parts[0].notes.map((n) => n.start), [2, 26]);
+  assert.deepEqual([later.bars, later.parts[0].clips[0].offset], [2, 2]);
+  assert.deepEqual(later.parts[1], score.parts[1]);
+  assert.deepEqual(shiftVoice(later, 0, 0), before);
+  const longer = shiftVoice(score, 0, 6);
+  assert.deepEqual([longer.bars, longer.parts[0].clips[0].bars], [3, 3]);
+  assert.equal(shiftVoice(score, 0, -1), null);
+  assert.equal(shiftVoice(score, 0, 16 * 127), null);
+  assert.deepEqual(score, before);
 });

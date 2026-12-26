@@ -31,12 +31,16 @@ CLEFS = {
 
 
 class Clip(BaseModel):
-    """Whole bars of a recording: `bars` of them from bar `start` of the take, heard at bar `at` of the song."""
+    """
+    Whole bars of a recording: `bars` of them from bar `start` of the take, heard at bar `at` of the song. The take
+    itself lies `offset` sixteenths later than its own bars say: one whose singer comes in on the and of one.
+    """
 
     audio: str = Field(pattern=r"^[a-f0-9]{32}\.wav$")
     at: int = Field(ge=0, lt=BARS_MAX, default=0)
     start: int = Field(ge=0, lt=BARS_MAX, default=0)
     bars: int = Field(ge=1, le=BARS_MAX, default=1)
+    offset: int = Field(gt=-BAR * BARS_MAX, lt=BAR * BARS_MAX, default=0)
 
 
 class Part(BaseModel):

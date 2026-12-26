@@ -1,4 +1,4 @@
-import { geometry, nearest, place, shifted } from './placement.js';
+import { geometry, nearest, place, shifted, shiftVoice } from './placement.js';
 import * as sound from './audio.js';
 import { parseLine, name, applyWords } from './line.js';
 const $ = (id) => document.getElementById(id),
@@ -270,7 +270,7 @@ function inspect() {
     'start',
     n
       ? Array.from({ length: total() }, (_, j) => [j, beatName(j)]).filter(([j]) =>
-          place(notes, i, j, n.length, total()),
+          i === 0 ? shiftVoice(score, selection.p, j) : place(notes, i, j, n.length, total()),
         )
       : [['', '–']],
     n?.start,
@@ -309,8 +309,17 @@ function duration(length) {
   );
 }
 
-function move(start) {
+// The first note takes its whole voice along, recordings included, unless it is moved `alone`.
+function move(start, alone = false) {
   const { p, i } = selection;
+  if (i === 0 && !alone) {
+    const next = shiftVoice(score, p, start);
+    if (!next) {
+      msg('That would leave the song.');
+      inspect();
+    } else if (start !== current().start) save(next, selection);
+    return;
+  }
   const target = place(score.parts[p].notes, i, start, current().length, total());
   if (!target) {
     msg(
@@ -338,7 +347,7 @@ document.body.append(bubble, marker);
 function hidePreview() {
   bubble.hidden = marker.hidden = true;
 }
-function preview(grid, start, pitch, target) {
+function preview(grid, start, pitch, target, whole = false) {
   const x = grid.ticks[start - grid.from],
     y = grid.yAt(pitch);
   marker.hidden = bubble.hidden = false;
@@ -347,7 +356,13 @@ function preview(grid, start, pitch, target) {
   marker.style.top = y + 'px';
   marker.style.fontSize = grid.gap + 'px';
   bubble.textContent =
-    beatName(start) + ' · ' + (target ? name(pitch) + ' · ' + duration(target.length) : 'Occupied');
+    beatName(start) +
+    ' · ' +
+    (whole
+      ? 'whole melody'
+      : target
+        ? name(pitch) + ' · ' + duration(target.length)
+        : 'Occupied');
   bubble.style.left =
     Math.max(4, Math.min(innerWidth - bubble.offsetWidth - 4, x - bubble.offsetWidth / 2)) + 'px';
   bubble.style.top = Math.max(4, Math.min(y, grid.top) - 38) + 'px';
@@ -455,8 +470,12 @@ $('staff').onpointermove = (e) => {
       over.from === grid.from
         ? grid.from + shifted(grid.ticks, n.start - grid.from, dx)
         : over.from + nearest(over.ticks, e.clientX);
-    const target = place(score.parts[selection.p].notes, selection.i, drag.start, n.length, total());
-    preview(over, drag.start, n.pitch, target);
+    drag.alone = e.altKey;
+    const whole = selection.i === 0 && !drag.alone && score.parts[selection.p].notes.length > 1;
+    const target = whole
+      ? shiftVoice(score, selection.p, drag.start)
+      : place(score.parts[selection.p].notes, selection.i, drag.start, n.length, total());
+    preview(over, drag.start, n.pitch, target, whole && target);
   } else {
     const pitch = Math.max(24, Math.min(96, n.pitch + Math.round(dy / 9)));
     if (pitch !== drag.pitch) sound.ping(pitch);
@@ -472,11 +491,11 @@ function cancelDrag() {
 }
 $('staff').onpointerup = (e) => {
   if (drag?.id !== e.pointerId) return;
-  const { insert, axis, start, pitch } = drag;
+  const { insert, axis, start, pitch, alone } = drag;
   drag = null;
   hidePreview();
   if (insert) addNote(insert);
-  else if (axis === 'time') move(start);
+  else if (axis === 'time') move(start, alone);
   else if (axis === 'pitch' && pitch !== current().pitch) edit((_, n) => (n.pitch = pitch));
   else inspect();
 };
@@ -560,7 +579,7 @@ all('[data-mode]').forEach(
       mode = b.dataset.mode;
       all('[data-mode]').forEach((x) => setPress(x, x === b));
       $('hint').textContent =
-        'Click a rest or space to add. Drag sideways for time, up or down for pitch.' +
+        'Click a rest or space to add. Drag sideways for time, up or down for pitch. The first note moves the whole melody (hold Option for it alone).' +
         (mode === 'takes' ? ' Hear edits in Keys.' : '');
       if (running) start();
     }),
@@ -583,7 +602,7 @@ document.addEventListener('keydown', (e) => {
     $('play').click();
   } else if (current() && ['ArrowLeft', 'ArrowRight'].includes(e.key)) {
     e.preventDefault();
-    move(current().start + (e.key === 'ArrowLeft' ? -1 : 1));
+    move(current().start + (e.key === 'ArrowLeft' ? -1 : 1), e.altKey);
   } else if (current() && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
     e.preventDefault();
     tune((e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 12 : 1));
