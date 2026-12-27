@@ -50,8 +50,9 @@ def test_editor(page, path):
     for key, start in [("Alt+ArrowRight", "1"), ("Alt+ArrowLeft", "0")]:
         page.keyboard.press(key)
         expect(page.locator("#start")).to_have_value(start)
-    page.select_option("#entry", "2")
-    # A press on a rest picks it; a letter writes a note there.
+    # A press on a rest picks it; a letter writes a note there, as long as the length chosen last.
+    page.click("[data-length-key='2']")
+    page.click("#undo")
     rest.click()
     expect(page.locator("#selection")).to_contain_text("Rest")
     page.keyboard.press("a")
@@ -80,12 +81,16 @@ def test_editor(page, path):
     page.click("#blank")
     last = page.locator(".staff").nth(3)
     expect(last).to_be_visible()
-    # Click the bottom line of the blank bass staff directly under beat two.
+    # With the pencil, press the bottom line of the blank bass staff directly under beat two.
+    page.click("#pencil")
+    page.keyboard.press("4")
     x, _ = center(page.locator('[data-part="1"][data-start="4"] .notehead'))
     _, y = center(last.locator(":scope > path").nth(4))
     page.mouse.click(x, y)
     expect(page.locator('[data-part="3"][data-start="4"] .notehead')).to_be_visible()
+    expect(page.locator("#saved")).to_have_text("Saved locally")
     assert parts()[3]["notes"] == [{"pitch": 43, "start": 4, "length": 2, "word": ""}]
+    page.click("#pencil")
     page.click("#undo")
     expect(last.locator(".notehead")).to_have_count(0)
     page.reload()
@@ -132,12 +137,204 @@ def test_lengths(page, parts):
     becomes(was)
 
 
+def test_notation(page, path, url):
+    """What notation programs do with measures, and the signs: on a song of its own, by mouse, menu and key."""
+    page.set_viewport_size({"width": 1300, "height": 950})
+    page.goto(url + "/?song=main")
+    page.wait_for_selector("#staff .note")
+    page.click("#newSong")
+    page.wait_for_url(lambda now: not now.endswith("main"))
+    home = path / "songs" / page.url.split("song=")[1]
+    expect(page.locator("#saved")).to_have_text("Saved locally")
+
+    def saved():
+        for _ in range(100):
+            if page.locator("#saved").text_content() == "Saved locally":
+                break
+            page.wait_for_timeout(30)
+        return json.loads((home / "score.json").read_text())
+
+    def line(voice=0):
+        return " ".join(
+            f"{n['start']:g}+{n['length']:g}:{n['pitch']}" for n in saved()["parts"][voice]["notes"]
+        )
+
+    def open_staff(bar, at=0.93, voice=0):
+        staff = page.locator(f'#staff .staff[data-part="{voice}"][data-bar="{bar}"]')
+        lines = [box.bounding_box() for box in staff.locator(":scope > path").all()[:5]]
+        first, last = lines[0], lines[-1]
+        return first["x"] + first["width"] * at, (last["y"] + first["y"]) / 2 + (
+            last["y"] - first["y"]
+        ) * 0.62
+
+    def menu(name, item):
+        page.click(f'#menus summary:text-is("{name}")')
+        page.click(f'#menus .item:has(span:text-is("{item}"))')
+
+    def answer(**values):
+        for name, value in values.items():
+            field = page.locator(f'#ask [name="{name}"]')
+            (field.select_option if field.evaluate("e => e.tagName") == "SELECT" else field.fill)(value)
+        page.click("#ask .primary")
+
+    def key(*pressed):
+        for each in pressed:
+            page.keyboard.press(each)
+
+    page.fill("#bars", "4")
+    page.locator("#bars").blur()
+    menu("Voices", "Add a voice")
+    menu("Voices", "Add a voice")
+    page.wait_for_selector('.staff[data-part="1"][data-bar="3"]')
+    # Letters write along from the measure picked, in the length chosen.
+    page.mouse.click(*open_staff(0))
+    expect(page.locator("#selection")).to_contain_text("Measure 1")
+    key("n", "5", "c", "d", "e", "f", "n")
+    assert line() == "0+4:60 4+4:62 8+4:64 12+4:65"
+
+    # One measure, copied with the keys and pasted into the third.
+    page.mouse.click(*open_staff(0))
+    key("Meta+c")
+    page.mouse.click(*open_staff(2))
+    key("Meta+v")
+    assert line() == "0+4:60 4+4:62 8+4:64 12+4:65 32+4:60 36+4:62 40+4:64 44+4:65"
+    # A pair of them, Shift-clicked, pasted by right-click past the end: the song grows.
+    page.mouse.click(*open_staff(0))
+    page.keyboard.down("Shift")
+    page.mouse.click(*open_staff(1))
+    page.keyboard.up("Shift")
+    expect(page.locator("#selection")).to_contain_text("Measures 1 to 2")
+    key("Meta+c")
+    page.mouse.click(*open_staff(3), button="right")
+    page.click('#point .item:has-text("Paste")')
+    assert saved()["bars"] == 5
+    assert line().endswith("48+4:60 52+4:62 56+4:64 60+4:65")
+    # A stretch dragged over open staff, from beat 2 of the first measure to beat 3, and repeated.
+    _, y = open_staff(0, 0.5)
+    a, b = (
+        center(page.locator('[data-part="0"][data-start="4"].note .notehead').first)[0],
+        center(page.locator('[data-part="0"][data-start="8"].note .notehead').first)[0],
+    )
+    page.mouse.move(a - (b - a) / 2, y)
+    page.mouse.down()
+    page.mouse.move((a + b) / 2, y, steps=3)
+    page.mouse.move(b, y, steps=3)
+    page.mouse.up()
+    expect(page.locator("#selection")).to_contain_text("2 notes")
+    # Cleared by Backspace, the measure stays; deleted by ⌘⌫, what follows closes up.
+    page.mouse.click(*open_staff(0))
+    key("Backspace")
+    assert line().startswith("32+4:60") and saved()["bars"] == 5
+    key("Meta+Backspace")
+    assert line().startswith("16+4:60") and saved()["bars"] == 4
+    key("Meta+z", "Meta+z")
+    assert line().startswith("0+4:60") and saved()["bars"] == 5
+    menu("Measures", "Duplicate the measure")
+    assert line().startswith("0+4:60 4+4:62 8+4:64 12+4:65 16+4:60") and saved()["bars"] == 6
+    menu("Measures", "Insert a measure before")
+    assert saved()["bars"] == 7
+    key("Meta+z", "Meta+z")
+    menu("Measures", "Delete the empty measures at the end")
+    assert saved()["bars"] == 4
+
+    # Rhythm and pitch: a triplet, a tie, a chord, flats and a key.
+    page.locator('[data-part="0"][data-start="0"].note use').first.click()
+    key("Shift+Digit3")
+    page.wait_for_selector(".tuplet")
+    key("4", "g")
+    # The length chosen is on paper: an eighth of the triplet.
+    notes = saved()["parts"][0]["notes"]
+    assert saved()["parts"][0]["tuplets"] == [{"start": 0, "length": 4, "n": 3, "m": 2}]
+    assert [round(n["start"], 3) for n in notes[:3]] == [0, 1.333, 4]
+    page.locator('[data-part="0"][data-start="8"].note use').first.click()
+    key("Alt+Digit3", "Shift+b")
+    assert saved()["parts"][0]["notes"][3].get("chord") == [59, 67]
+    page.locator('[data-part="0"][data-start="12"].note use').first.click()
+    key("-")
+    assert saved()["parts"][0]["notes"][4]["pitch"] == 64
+    page.click("#key")
+    answer(key="-3 0")
+    expect(page.locator("#key")).to_have_text("E♭")
+    menu("Measures", "Time signature…")
+    answer(meter="6/8")
+    expect(page.locator("#meter")).to_have_text("6/8")
+    assert saved()["meters"] == [{"bar": 0, "beats": 6, "unit": 8}] and saved()["bars"] == 6
+    key("Meta+z")
+    # Marks, dynamics and lines, on and off.
+    page.locator('[data-part="0"][data-start="32"].note use').first.click()
+    page.keyboard.down("Shift")
+    page.locator('[data-part="0"][data-start="44"].note use').first.click()
+    page.keyboard.up("Shift")
+    key("Shift+s", "s", "Shift+Comma")
+    menu("Marks", "Dynamic: mp")
+    part = saved()["parts"][0]
+    assert [n.get("marks") for n in part["notes"] if 32 <= n["start"] < 48] == [["staccato"]] * 4
+    assert {s["kind"] for s in part["spans"]} == {"slur", "crescendo"}
+    page.wait_for_selector(".dynam")
+    key("Shift+s")
+    assert not any(n.get("marks") for n in saved()["parts"][0]["notes"])
+    # Chord symbols go from beat to beat with Space.
+    page.mouse.click(*open_staff(0))
+    key("Shift+k")
+    for symbol in ["Ebmaj7", "", "Cm7/G"]:
+        page.keyboard.type(symbol)
+        key("Space")
+    key("Escape")
+    assert saved()["chords"] == [{"at": 0, "text": "Ebmaj7"}, {"at": 8, "text": "Cm7/G"}]
+    # Repeats, heard: the first measure twice, then on.
+    page.mouse.click(*open_staff(0))
+    menu("Repeats", "Repeat signs around what is picked")
+    assert saved()["signs"] == [{"bar": 0, "start": True, "end": 2}]
+    length = page.evaluate(
+        """async () => { const [E, P] = await Promise.all([import('/edit.js'), import('/play.js')]);
+        const { score } = await (await fetch('/api/score' + location.search)).json();
+        return P.seconds(P.heard(score, { order: E.order(score) })) / P.seconds(P.heard(score)); }"""
+    )
+    assert abs(length - 5 / 4) < 0.001
+    # Everything has a name to find it by, and the keyboard on the screen plays notes in.
+    key("Escape", "?")
+    page.keyboard.type("piano")
+    key("Enter")
+    expect(page.locator("#keyboard")).to_be_visible()
+    page.mouse.click(*open_staff(1))
+    key("5")
+    page.locator('#keyboard button[aria-label="C4"]').click()
+    page.locator('#keyboard button[aria-label="E4"]').click()
+    assert "16+4:60 20+4:64" in line()
+    menu("Voices", "Mixer and sounds…")
+    page.select_option("#ask select >> nth=0", "choir")
+    page.click("#ask .primary")
+    assert saved()["parts"][0]["sound"] == "choir"
+    with page.expect_download() as got:
+        menu("File", "WAV, as it sounds now")
+    _, sides = wavfile.read(got.value.path())
+    assert sides.shape[1] == 2 and abs(sides).max() > 3000
+    with page.expect_download() as got:
+        menu("File", "PNG picture")
+    assert Path(got.value.path()).read_bytes()[:4] == b"\x89PNG"
+    with page.expect_download() as got:
+        menu("File", "MusicXML, for other notation programs")
+    # A score dropped into the list of songs is a song.
+    page.click("#openSongs")
+    page.set_input_files(
+        "#addFiles",
+        {
+            "name": "Back.musicxml",
+            "mimeType": "text/xml",
+            "buffer": Path(got.value.path()).read_bytes(),
+        },
+    )
+    page.wait_for_url(lambda now: now.split("song=")[1] != home.name)
+    page.wait_for_selector(".harm")
+    page.screenshot(path=os.environ.get("EARWORMS_SHOT", str(path / "long.png")) + ".notation.png")
+
+
 def test_longer(page, path, url):
     """A new song, four bars long: notes in a later bar, a drag into another, a take of the whole length, the first untouched."""
     page.set_viewport_size({"width": 1280, "height": 900})
     first = (path / "score.json").read_bytes()
     page.click("#newSong")
-    page.wait_for_url("**/?song=*")
+    page.wait_for_url(lambda now: "song=" in now and not now.endswith("main"))
     expect(page.locator("#saved")).to_have_text("Saved locally")
     home = path / "songs" / page.url.split("song=")[1]
 
@@ -157,7 +354,9 @@ def test_longer(page, path, url):
     page.screenshot(path=os.environ.get("EARWORMS_SHOT", str(path / "long.png")))
     note = page.locator('[data-start="32"].note use').first
     there = page.locator('[data-start="48"].rest use').first
-    x, y = center(there)
+    # Just after the bar line: a note goes where it is let go, not to the middle of the bar.
+    bar = page.locator('#staff .staff[data-bar="3"] > path').first.bounding_box()
+    x, y = bar["x"] + 6, center(there)[1]
     page.mouse.move(*center(note))
     page.mouse.down()
     page.mouse.move(x, y, steps=6)
@@ -192,7 +391,7 @@ def test_longer(page, path, url):
     expect(page.locator("#start")).to_have_value("0")
     page.fill("#bars", "2")
     page.locator("#bars").blur()
-    expect(page.locator("#msg")).to_contain_text("music up to bar 4")
+    expect(page.locator("#msg")).to_contain_text("music after bar 2")
     page.click("[data-tab=rec]")
     page.select_option("#cycles", "1")
     page.click("#record")
@@ -244,7 +443,7 @@ def test_longer(page, path, url):
     page.fill("#scrapLine", "Peas are the couch of the garden")
     page.keyboard.press("Enter")
     expect(page.locator("#songList")).to_contain_text("Peas are the couch")
-    assert page.locator("#songList li").count() == 3
+    assert page.locator("#songList li").count() == 5
     assert page.locator("text=Work on it with Pi").count() == 0
     page.screenshot(path=os.environ.get("EARWORMS_SHOT", str(path / "long.png")) + ".songs.png")
     page.click("#closeSongs")
@@ -259,6 +458,20 @@ def exercise(path, url):
     clock = np.arange(48000 * 12) / 48000
     wavfile.write(path / "tone.wav", 48000, np.int16(9500 * np.sin(2 * np.pi * 220 * clock)))
     with sync_playwright() as pw:
+        # Pi's app for the Mac shows pages with WebKit, which has no make-believe microphone to test recording with.
+        if "webkit" in sys.argv:
+            page = pw.webkit.launch().new_page()
+            page.set_default_timeout(8000)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(url)
+            page.click("[data-tab=write]")
+            page.fill("#line", "A3/4")
+            page.click("#writeAdd")
+            page.wait_for_selector(".notehead")
+            test_notation(page, path, url)
+            assert not errors, errors
+            return
         browser = pw.chromium.launch(
             args=[
                 "--mute-audio",
@@ -317,6 +530,9 @@ def exercise(path, url):
         test_editor(page, path)
         page.set_viewport_size({"width": 390, "height": 780})
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
+        test_notation(page, path, url)
+        page.goto(url + "/?song=main")
+        page.wait_for_selector("#staff .note")
         test_longer(page, path, url)
         assert not errors, errors
         browser.close()

@@ -20,7 +20,8 @@ from pydantic import BaseModel
 from pydantic import Field as PydanticField
 from starlette.concurrency import run_in_threadpool
 
-from notation import BARS_MAX, Clip, Label, Part, Score, midi, render, score_xml
+from importers import from_midi, from_musicxml
+from notation import BAR, BARS_MAX, Clip, Label, Part, Score, midi, q, render, score_xml
 from vocals import (
     RATE,
     comes_round,
@@ -184,7 +185,7 @@ async def local(request: Request, call_next):
     r.headers["Cache-Control"] = "no-store"
     r.headers["Permissions-Policy"] = "microphone=(self)"
     r.headers["Content-Security-Policy"] = (
-        "default-src 'self'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; "
+        "default-src 'self'; media-src 'self' blob:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; "
         # Pi shows this page inside its own, from an address on this computer. Nobody else may.
         "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://*.localhost:*"
     )
@@ -272,14 +273,23 @@ async def shelve(song: str, data: Shelf):
 
 
 @app.get("/api/download/{kind}")
-async def download(kind: Literal["musicxml", "mid"], song: str = FIRST):
+async def download(
+    kind: Literal["musicxml", "mid", "svg"], song: str = FIRST, voice: int | None = None
+):
     s = read(song)[1]
     if not s.parts:
         raise HTTPException(400, "Add a part first.")
+    if voice is not None:
+        # One voice's own copy, as its singer gets.
+        if not 0 <= voice < len(s.parts):
+            raise HTTPException(404)
+        s = s.model_copy(update={"parts": [s.parts[voice]]})
+    made = {"musicxml": score_xml, "mid": midi, "svg": render}[kind](s)
+    name = re.sub(r"[^\w -]", "", s.title.encode("ascii", "ignore").decode()).strip() or "earworm"
     return Response(
-        score_xml(s) if kind == "musicxml" else midi(s),
+        made,
         media_type="application/octet-stream",
-        headers={"Content-Disposition": 'attachment; filename="earworm.' + kind + '"'},
+        headers={"Content-Disposition": f'attachment; filename="{name}.{kind}"'},
     )
 
 
@@ -321,7 +331,9 @@ def analyze(data, action, mode, loops, index, song):
             if not MODEL.exists():
                 raise ValueError("Add a local speech model or use keyboard dictation.")
             return {"text": recognize(MODEL, y)}
-        width = round(RATE * 240 / score.bpm * score.bars)
+        # As long as the song, whatever its meter; takes count their length in whole notes.
+        total = score.total
+        width = round(RATE * 15 / score.bpm * total)
         ref = score.parts[index].notes if 0 <= index < len(score.parts) else None
         if mode == "match" and not ref:
             raise ValueError("Select a part with notes to match its rhythm.")
@@ -340,12 +352,14 @@ def analyze(data, action, mode, loops, index, song):
             name = uuid4().hex
             save_wav(HOME / (name + ".wav"), chunk)
             text = "" if mode == "match" else words_in(chunk)
-            notes = draft(chunk, score.bpm, ref if mode == "match" else None, score.bars, text, ALIGNER)
+            notes = draft(
+                chunk, score.bpm, ref if mode == "match" else None, total / BAR, text, ALIGNER
+            )
             if any(n.word for n in notes):
                 text = " ".join(n.word for n in notes if n.word)
             item = {
                 "song": song,
-                "bars": score.bars,
+                "bars": q(total / BAR),
                 "audio": name + ".wav",
                 "bpm": score.bpm,
                 "notes": [n.model_dump() for n in notes],
@@ -402,10 +416,16 @@ def drafted(title, whole, text, bpm=None, pickup=0):
 
 
 def take_in(data, name, recorded):
-    """A recording from anywhere becomes a song. The same recording again is the same song."""
+    """A recording from anywhere becomes a song, and so does a score. The same file again is the same song."""
     song = sha256(data).hexdigest()[:12]
     if (HOME / "songs" / song / "score.json").is_file():
         return row(song) | {"known": True}
+    kind = Path(name).suffix.lower()
+    if kind in (".mid", ".midi", ".musicxml", ".mxl", ".xml"):
+        score = (from_midi if kind.startswith(".mid") else from_musicxml)(data, clean_title(name))
+        render(score)
+        make(score, Meta(made=time.time(), source=name[:200], recorded=recorded), song)
+        return row(song) | {"known": False}
     with guard:
         whole = decode(data)
         if len(whole) < 0.2 * RATE or np.max(abs(whole)) < 0.002:

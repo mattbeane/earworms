@@ -1,22 +1,17 @@
-// Positions in the score are sixteenths, but printed note spacing is not linear.
+// Reading times and pitches off the engraving. Printed note spacing isn't linear: where a beat is comes from the notes and rests
+// that were drawn, and what lies between two of them is spread evenly.
+import { pitchOn, q, stepOf } from './edit.js';
+
 const clamp = (lo, x, hi) => Math.max(lo, Math.min(hi, x));
-const degrees = [0, 2, 4, 5, 7, 9, 11];
-const bottom = { treble: 30, alto: 24, tenor: 22, bass: 18 }; // E4, F3, D3, G2
+// The diatonic step of each clef's bottom line, C-1 as 0: E4, F3, D3, G2.
+const bottom = { treble: 37, alto: 31, tenor: 29, bass: 25 };
 
-export function staffPitch(clef, steps) {
-  const d = clamp(7, bottom[clef] + steps, 49);
-  return (Math.floor(d / 7) + 1) * 12 + degrees[d % 7];
-}
+export const staffPitch = (clef, steps, fifths = 0) => clamp(24, pitchOn(bottom[clef] + steps, fifths), 96);
+export const staffStep = (pitch, clef, fifths = 0, spell = '') => stepOf(pitch, fifths, spell) - bottom[clef];
 
-export function staffStep(pitch, clef) {
-  const degree = degrees.findLastIndex((n) => n <= pitch % 12);
-  return (Math.floor(pitch / 12) - 1) * 7 + degree - bottom[clef];
-}
-
-// Leave all other notes and their words alone. Only the moved/inserted note
-// can shrink, and only when the following note or the barline is in the way.
-export function place(notes, index, start, length, total = 16) {
-  if (!Number.isInteger(start) || start < 0 || start >= total) return null;
+// Where a note can go: only the moved or written one can shrink, when the next one is in the way.
+export function place(notes, index, start, length, total) {
+  if (!(start >= 0) || start >= total) return null;
   let end = total;
   let at = 0;
   for (const [i, n] of notes.entries()) {
@@ -25,79 +20,56 @@ export function place(notes, index, start, length, total = 16) {
       end = n.start;
       break;
     }
-    if (n.start + n.length > start) return null;
+    if (q(n.start + n.length) > start) return null;
     at++;
   }
-  return { start, length: Math.min(length, end - start), at };
+  return { start, length: q(Math.min(length, end - start)), at };
 }
 
-// The whole voice moved so that its first note starts at `start`, its recordings with it, the song longer if it has to be.
-// Null where it can't go. The score given stays as it was.
-export function shiftVoice(score, p, start) {
-  const first = score.parts[p].notes[0];
-  if (!first || !Number.isInteger(start) || start < 0) return null;
-  const by = start - first.start;
-  const next = structuredClone(score);
-  const part = next.parts[p];
-  for (const n of part.notes) n.start += by;
-  const last = part.notes.at(-1);
-  const bars = Math.max(score.bars, Math.ceil((last.start + last.length) / 16));
-  if (bars > 128) return null;
-  for (const c of part.clips) {
-    c.offset = (c.offset || 0) + by;
-    // A recording that ran to the end of the song still does.
-    if (c.at + c.bars === score.bars) c.bars += bars - score.bars;
-  }
-  next.bars = bars;
-  return next;
+// The x of a time between those known, `anchors` as [time, x] in order.
+export function between(anchors, time) {
+  const i = anchors.findIndex(([t]) => t >= time - 1e-6);
+  if (i <= 0) return anchors[Math.max(0, i < 0 ? anchors.length - 1 : 0)][1];
+  const [[a, left], [b, right]] = [anchors[i - 1], anchors[i]];
+  return left + ((time - a) / (b - a)) * (right - left);
+}
+export const closest = (times, xAt, x) => times.reduce((best, t) => (Math.abs(xAt(t) - x) < Math.abs(xAt(best) - x) ? t : best));
+
+// A note dragged by `dx`: the nearest place, and at least the next one for a clear nudge.
+export function shifted(times, xAt, start, dx) {
+  const to = closest(times, xAt, xAt(start) + dx);
+  if (to !== start || Math.abs(dx) < 12) return to;
+  const i = times.indexOf(start) + Math.sign(dx);
+  return times[clamp(0, i, times.length - 1)];
 }
 
-export function interpolate(anchors) {
-  const ticks = Array(17);
-  let left = 0;
-  for (let right = 0; right <= 16; right++) {
-    if (!Number.isFinite(anchors[right])) continue;
-    ticks[right] = anchors[right];
-    for (let j = left + 1; j < right; j++)
-      ticks[j] = ticks[left] + ((j - left) / (right - left)) * (ticks[right] - ticks[left]);
-    left = right;
-  }
-  return ticks;
-}
-
-export function nearest(ticks, x) {
-  let best = 0;
-  for (let i = 1; i < 16; i++) if (Math.abs(ticks[i] - x) < Math.abs(ticks[best] - x)) best = i;
-  return best;
-}
-
-export function shifted(ticks, start, dx) {
-  const tick = nearest(ticks, ticks[start] + dx);
-  if (tick === start && Math.abs(dx) >= 12) return clamp(0, start + Math.sign(dx), 15);
-  return tick;
-}
-
-export function geometry(staff) {
-  const lines = [...staff.querySelectorAll(':scope > path')]
-    .slice(0, 5)
-    .map((v) => v.getBoundingClientRect());
+export function geometry(staff, fifths = 0) {
+  const lines = [...staff.querySelectorAll(':scope > path')].slice(0, 5).map((v) => v.getBoundingClientRect());
   const gap = (lines[4].top - lines[0].top) / 4;
-  const anchors = { 16: lines[4].right - gap };
-  // Each bar has a grid of its own: `from` is the sixteenth it starts on.
-  const from = 16 * (+staff.dataset.bar || 0);
+  const from = +staff.dataset.from,
+    size = +staff.dataset.size,
+    to = q(from + size);
+  const known = new Map();
   // Use the same time columns for every part, even a blank staff under a busy melody.
   for (const e of staff.closest('.measure').querySelectorAll('[data-start]')) {
-    const tick = e.dataset.start - from;
-    if (anchors[tick] !== undefined && e.classList.contains('rest')) continue;
+    const t = +e.dataset.start;
+    // A rest as long as the bar is drawn in its middle, wherever it starts.
+    if (e.classList.contains('rest') && +e.dataset.length >= size) continue;
+    if (known.has(t) && e.classList.contains('rest')) continue;
     const shape = e.querySelector('.notehead') || e.querySelector('use') || e;
     const r = shape.getBoundingClientRect();
-    anchors[tick] = r.left + r.width / 2;
+    known.set(t, r.left + r.width / 2);
   }
-  const ticks = interpolate(anchors);
-  const clef = staff.dataset.clef;
+  if (!known.has(from)) known.set(from, Math.min(lines[4].left + 2 * gap, ...known.values()));
+  known.set(to, lines[4].right - gap);
+  const anchors = [...known].sort((a, b) => a[0] - b[0]);
+  const { clef } = staff.dataset;
   return {
-    ticks,
+    x: (time) => between(anchors, time),
     from,
+    size,
+    to,
+    bar: +staff.dataset.bar,
     left: lines[4].left,
     right: lines[4].right,
     clef,
@@ -105,7 +77,15 @@ export function geometry(staff) {
     center: lines[2].top,
     top: lines[0].top,
     base: lines[4].top,
-    pitchAt: (y) => staffPitch(clef, Math.round(((lines[4].top - y) * 2) / gap)),
-    yAt: (pitch) => lines[4].top - (staffStep(pitch, clef) * gap) / 2,
+    pitchAt: (y) => staffPitch(clef, Math.round(((lines[4].top - y) * 2) / gap), fifths),
+    yAt: (pitch, spell) => lines[4].top - (staffStep(pitch, clef, fifths, spell) * gap) / 2,
   };
+}
+// The times of a bar a note may start on: every `grid`, and in a tuplet its own.
+export function slots({ from, to }, grid, tuplets = []) {
+  const inside = tuplets.filter((t) => t.start < to && t.start + t.length > from);
+  const found = [];
+  for (let t = from; t < to - 1e-6; t = q(t + grid)) if (!inside.some((u) => t > u.start + 1e-6 && t < u.start + u.length - 1e-6)) found.push(t);
+  for (const u of inside) for (let k = 0; k < u.n; k++) found.push(q(u.start + (k * u.length) / u.n));
+  return [...new Set(found)].sort((a, b) => a - b);
 }

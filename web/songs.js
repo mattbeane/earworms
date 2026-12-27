@@ -6,7 +6,7 @@ const el = (tag, props = {}, ...inside) => {
   node.append(...inside);
   return node;
 };
-const SOUND = /\.(m4a|qta|mp4|mp3|wav|aiff?|caf|flac|webm|ogg|aac)$/i;
+const SOUND = /\.(midi?|musicxml|mxl|xml|m4a|qta|mp4|mp3|wav|aiff?|caf|flac|webm|ogg|aac)$/i;
 const count = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
 // Songs on the shelf apart, each version right after the song it is a version of.

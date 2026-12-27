@@ -1,6 +1,6 @@
 # Earworms
 
-Loop a vocal idea, sing over it and edit the notes on a staff. A song is 1 to 128 bars of 4/4, up to twelve monophonic parts on a sixteenth-note grid, and you can keep as many songs as you like. The browser plays and records. A local Python process transcribes, engraves and saves the score.
+Loop a vocal idea, sing over it and edit the notes on a staff. A song is 1 to 128 bars in any common meter and key, with up to twelve voices, and you can keep as many songs as you like. The browser plays and records. A local Python process transcribes, engraves and saves the score.
 
 ## Start
 
@@ -21,19 +21,14 @@ Open [the score in Chrome](http://127.0.0.1:4177). Leave the server running. The
 
 **Write** accepts typed or dictated pitches with octave numbers, such as `C3 E3 G3`. Choose a part to copy its timing, or choose Free rhythm for eighth notes. In Free rhythm, `C3/4 E3/8` sets individual lengths. You can also request a fixed interval, such as *an octave above the first part*. The parser recognizes unison, semitone, minor or major third, fourth, fifth and octave. Inspect dictated text before applying. It does not interpret arbitrary prose.
 
-**Edit as in MuseScore or Sibelius.** Click a note or a rest to pick it, and Shift-click to pick several.
+**Edit as in MuseScore or Sibelius.** Click a note, a rest or a measure to pick it. Shift-click or drag for more, over measures and voices. Right-click for what you can do with it. The menus over the staff hold every command, and **?** finds one by name with its key. [FEATURES.md](FEATURES.md) lists them beside what notation programs do.
 
-| To change | Mouse | Keys |
-| --- | --- | --- |
-| Pitch | drag up or down | ↑ ↓, with Shift an octave; A to G |
-| Length, of a rest too | drag the handle above it, or the signs below the staff | 3 4 5 6 7 for 16th to whole, `.` dots, `[` `]` by a 16th |
-| Time | drag sideways, into another bar too | Option with ← → |
-| Which note | click | ← →, with Shift for several, ⌘A all |
-| Take out, write | Delete; click open staff | Backspace; a letter on a rest |
-| Lyrics | the Lyric field | ⌘L, Space for the next note, `-` carries the word over |
-| The rest | | ⌘C ⌘X ⌘V, ⌘Z ⇧⌘Z, Space plays |
+- **Copy measures**: pick them, ⌘C, click the measure to write over, ⌘V. **R** repeats what is picked right after itself, and ⌘D duplicates measures and makes room.
+- **Clear** what is picked with Backspace. ⌘⌫ deletes the measures themselves and closes the gap in every voice.
+- **Write notes** with the pencil (**N**) and the mouse, or by letter. 1 to 7 are lengths from a 64th to a whole note.
+- **Drag** a note up or down for pitch and sideways for time, or the handle over it for its length.
 
-A longer note covers what follows it, and a shorter one leaves a rest. After a changed rest the next note comes in sooner or later and ends where it did. **Push** moves everything after it along instead, which takes a sung line off its recording. A note never lands where another starts.
+A longer note covers what follows it, and a shorter one leaves a rest. After a changed rest the next note comes in sooner or later and ends where it did. **Push** moves everything after it along instead, which takes a sung line off its recording. Measures copied, cleared or deleted take their recordings with them.
 
 **Move a whole melody** by its first note: the rest of that voice follows with its recording, so voice and notation stay together. The song grows if it has to. Hold Option while you drag to move the first note alone.
 
@@ -69,7 +64,7 @@ Expect to correct fast flutters inside one syllable, which are quicker than the 
 
 The browser sends audio only to the server on this computer. The server keeps score.json, prior score revisions, takes and the optional model under `.local/`, which Git ignores. The first song is at the top of that folder. Every other has a folder of its own in `songs/`. Removing a voice from the score leaves its take on disk. Back up the folder separately. Set `EARWORMS_DATA` to a different directory before starting the server to use another library. Set `EARWORMS_PORT` for another loopback port.
 
-To edit from Codex, read `GET /api/score`, modify the returned score object and send a JSON body containing `revision` and `score` to `PUT /api/score` with header `X-Earworms: local`. Add `?song=<id>` for a song other than the first (`GET /api/songs` lists them). Times are integer sixteenths from the start of the song, pitches are MIDI numbers. A 409 means the score changed. Re-read it and preserve the other edits. The app looks for external revisions every second and adds them to what Undo takes back. The UI and API never rewrite an existing audio file.
+To edit from Codex, read `GET /api/score`, modify the returned score object and send a JSON body containing `revision` and `score` to `PUT /api/score` with header `X-Earworms: local`. Add `?song=<id>` for a song other than the first (`GET /api/songs` lists them). Times are sixteenths from the start of the song, with fractions (multiples of 1/1260) in tuplets and below a 16th, and pitches are MIDI numbers. `notation.py` says what else a score holds. What says nothing is left out. A 409 means the score changed. Re-read it and preserve the other edits. The app looks for external revisions every second and adds them to what Undo takes back. The UI and API never rewrite an existing audio file.
 
 ## Verify
 
@@ -81,5 +76,7 @@ npm test
 uv run playwright install chromium
 uv run python tests/browser.py
 ```
+
+`uv run python tests/browser.py webkit` runs the notation tests in the browser engine of Pi's Mac app (`uv run playwright install webkit` first). `tests/fuzz.mjs` chains random edits, and pytest checks that the engine takes and engraves every score they leave.
 
 The browser test uses a disposable data directory, a simulated microphone and a 220 Hz reference tone. It checks recording, cancellation, track release, take review, adding a third voice, timing and pitch drags, click entry, clef changes, undo, reload, and a four-bar song with a drag across a barline.

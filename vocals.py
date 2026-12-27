@@ -101,7 +101,7 @@ def contour(y):
 def draft(y, bpm, reference=None, bars=1, text="", aligner=NO_ALIGNER):
     """The notes of a take sung over the loop, at its tempo. With a `reference`, its rhythm and words at the pitches sung."""
     tick = 15 / bpm
-    total = BAR * bars
+    total = round(BAR * bars)
     if reference:
         t, pitch = contour(y)
         notes = []

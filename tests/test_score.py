@@ -1,5 +1,7 @@
 """Exercise offline score and storage boundaries with isolated data."""
 
+import json
+import subprocess
 import xml.etree.ElementTree as ET
 from io import BytesIO
 
@@ -11,8 +13,9 @@ from pydantic import ValidationError
 from scipy.io import wavfile
 
 import server
+from importers import from_musicxml
 from listen import Sung, spoken_vowels, syllables
-from notation import BAR, Clip, Note, Part, Score, Section, midi, render, score_xml, timeline
+from notation import BAR, Clip, Note, Part, Score, Section, measures, midi, order, q, render, score_xml
 from vocals import RATE, draft, find_twins, on_grid, spoken
 
 
@@ -51,9 +54,9 @@ def test_empty_and_uneven():
     for start in range(16):
         for duration in range(1, 17 - start):
             p = Part(name="A", notes=[single(48, start, duration)])
-            events = list(timeline(p))
-            assert sum(d for _, d, *_ in events) == 16
-            assert sum(d for _, d, i, *_ in events if i == 0) == duration
+            [events] = measures(p, Score(parts=[p]))
+            assert sum(e.length for e in events) == 16
+            assert sum(e.length for e in events if e.i == 0) == duration
     with pytest.raises(ValidationError):
         Part(name="A", notes=[single(), single()])
     with pytest.raises(ValidationError):
@@ -359,3 +362,210 @@ def test_only_pages_of_this_computer_may_frame_it(client):
     ancestors = policy.split("frame-ancestors ")[1].split(";")[0].split()
     assert "'self'" in ancestors and "http://127.0.0.1:*" in ancestors
     assert all(a == "'self'" or "127.0.0.1" in a or "localhost" in a for a in ancestors)
+
+
+def everything():
+    """A score with one of each thing a score can hold."""
+    third = 4 / 3
+    lead = [
+        Note(pitch=63, start=0, length=third, word="Oh"),
+        Note(pitch=65, start=third, length=third),
+        Note(pitch=67, start=2 * third, length=third),
+        Note(pitch=68, start=4, length=3, chord=[72, 75], marks=["accent", "fermata"], dynamic="f"),
+        Note(pitch=66, start=7, length=0.5, spell="sharp"),
+        Note(pitch=66, start=7.5, length=0.5),
+        Note(pitch=70, start=8, length=8, grace=[69], marks=["trill"], word="one", verses=["two"]),
+        Note(pitch=60, start=20, length=6),
+        Note(pitch=62, start=28, length=4, marks=["slide"]),
+        Note(pitch=64, start=32, length=2, marks=["staccato"]),
+    ]
+    spans = [("slur", 4, 8), ("crescendo", 8, 16), ("8va", 20, 28)]
+    part = Part(
+        name="Lead",
+        notes=lead,
+        tuplets=[{"start": 0, "length": 4, "n": 3, "m": 2}],
+        spans=[{"kind": k, "start": a, "end": b} for k, a, b in spans],
+    )
+    return Score(
+        title="All of it",
+        composer="M. Beane",
+        bpm=100,
+        bars=6,
+        pickup=4,
+        swing=67,
+        keys=[{"bar": 0, "fifths": -3}, {"bar": 4, "fifths": 2}],
+        meters=[{"bar": 0, "beats": 4, "unit": 4}, {"bar": 2, "beats": 6, "unit": 8}],
+        tempos=[{"bar": 0, "bpm": 100, "text": "Slow"}, {"bar": 4, "bpm": 140}],
+        sections=[{"bar": 1, "name": "A"}],
+        chords=[
+            {"at": 4, "text": "Ebmaj7"},
+            {"at": 8, "text": "Cm7b5/G"},
+            {"at": 12, "text": "F13#11"},
+        ],
+        texts=[{"at": 6, "text": "like a cat"}],
+        signs=[
+            {"bar": 1, "start": True},
+            {"bar": 2, "volta": [1], "end": 2},
+            {"bar": 3, "volta": [2], "double": True},
+            {"bar": 4, "line": True},
+        ],
+        parts=[
+            part,
+            Part(name="Bass", clef="bass", notes=[single(41, 4, 8)], sound="bass", volume=0.5),
+        ],
+    )
+
+
+def test_times_are_the_same_number_however_they_are_reached():
+    assert q(4 / 3 + 4 / 3 + 4 / 3) == 4 and isinstance(q(4.0), int)
+    assert q(0.1 + 0.2) == q(0.3)
+    note = Note(pitch=60, start=8 / 3, length=4 / 3)
+    assert Note.model_validate_json(note.model_dump_json()) == note
+
+
+def test_everything_is_engraved_and_marked():
+    score = everything()
+    assert score.starts() == [0, 4, 20, 32, 44, 56, 68]
+    staff = ET.fromstring("<x>" + render(score) + "</x>")
+    drawn = [g for g in staff.iter() if g.get("class") == "note" and g.get("data-part") == "0"]
+    assert {int(g.get("data-index")) for g in drawn} == set(range(len(score.parts[0].notes)))
+    # Three heads of a chord, one note.
+    assert sum(g.get("data-index") == "3" for g in drawn) == 3
+    assert [g.get("data-from") for g in staff.iter() if g.get("class") == "staff"][::2] == [
+        str(s) for s in score.starts()[:-1]
+    ]
+    # What says nothing isn't kept.
+    assert set(Score(parts=[Part(name="A", notes=[single()])]).model_dump()) == {
+        *["title", "bpm", "bars", "sections", "parts"]
+    }
+
+
+def test_bars_add_up_in_every_meter():
+    for beats, unit in [(4, 4), (3, 4), (2, 2), (6, 8), (5, 8), (7, 8), (12, 8), (5, 4), (3, 16)]:
+        size = 16 * beats / unit
+        score = Score(
+            bars=3,
+            meters=[{"bar": 0, "beats": beats, "unit": unit}],
+            parts=[
+                Part(
+                    name="A",
+                    notes=[
+                        Note(pitch=60, start=0.5, length=size),
+                        Note(pitch=62, start=2 * size - 1, length=2),
+                    ],
+                )
+            ],
+        )
+        for events in measures(score.parts[0], score):
+            assert sum(e.length for e in events) == pytest.approx(size)
+        assert render(score)
+
+
+def test_keys_spell_their_notes():
+    def written(fifths, *pitches, spell=""):
+        notes = [Note(pitch=p, start=4 * i, length=4, spell=spell) for i, p in enumerate(pitches)]
+        xml = ET.fromstring(
+            score_xml(Score(keys=[{"bar": 0, "fifths": fifths}], parts=[Part(name="A", notes=notes)]))
+        )
+        signs = {None: "", "1": "#", "-1": "b"}
+        return [
+            n.findtext("pitch/step")
+            + signs[n.findtext("pitch/alter")]
+            + (n.findtext("accidental") or " ")[0].strip()
+            for n in xml.iter("note")
+            if n.find("pitch") is not None
+        ]
+
+    assert written(-3, 63, 68, 70, 66) == ["Eb", "Ab", "Bb", "Gbf"]
+    assert written(2, 66, 61, 65, 66) == ["F#", "C#", "Fn", "F#s"]
+    assert written(0, 66, 66, 65, spell="flat") == ["Gbf", "Gb", "F"]
+
+
+def test_repeats_endings_and_jumps_are_followed():
+    def heard(bars, **signs):
+        return order(
+            Score(bars=bars, signs=[{"bar": int(b[1:]), **s} for b, s in sorted(signs.items())])
+        )
+
+    assert heard(3) == [0, 1, 2]
+    assert heard(3, b1={"start": True, "end": 3}) == [0, 1, 1, 1, 2]
+    assert heard(4, b0={"end": 2}, b1={"start": True}, b2={"end": 2}) == [0, 0, 1, 2, 1, 2, 3]
+    endings = {"b0": {"start": True}, "b1": {"volta": [1], "end": 2}, "b2": {"volta": [2]}}
+    assert heard(4, **endings) == [0, 1, 0, 2, 3]
+    assert heard(4, **endings, b3={"jump": "D.C."}) == [0, 1, 0, 2, 3, 0, 2, 3]
+    assert heard(3, b0={"mark": "fine"}, b2={"jump": "D.C. al Fine"}) == [0, 1, 2, 0]
+    coda = {
+        "b1": {"mark": "segno"},
+        "b2": {"mark": "to coda"},
+        "b3": {"jump": "D.S. al Coda"},
+        "b4": {"mark": "coda"},
+    }
+    assert heard(5, **coda) == [0, 1, 2, 3, 1, 2, 4]
+
+
+def test_a_score_survives_musicxml_and_back():
+    score = everything()
+    back = from_musicxml(score_xml(score), "x")
+    assert (back.title, back.composer, back.bars, back.pickup) == ("All of it", "M. Beane", 6, 4)
+    assert back.keys == score.keys and back.meters == score.meters and back.sections == score.sections
+    assert back.chords == score.chords
+    assert [s.model_dump(exclude={"line"}) for s in back.signs] == [
+        s.model_dump(exclude={"line"}) for s in score.signs[:3]
+    ]
+    lead, was = back.parts[0], score.parts[0]
+    assert [(n.pitch, n.start, n.length, n.word, n.verses) for n in lead.notes] == [
+        (n.pitch, n.start, n.length, n.word, n.verses) for n in was.notes
+    ]
+    assert lead.notes[3].chord == [72, 75] and lead.notes[6].grace == [69]
+    assert [set(n.marks) for n in lead.notes] == [set(n.marks) for n in was.notes]
+    assert lead.notes[3].dynamic == "f" and lead.tuplets == was.tuplets
+    assert [s for s in lead.spans if s.kind == "slur"] == was.spans[:1]
+
+
+def test_midi_plays_repeats_out_and_comes_back(client):
+    notes = [single(60, 0, 4), single(64, 4, 8), single(67, 16, 16)]
+    score = Score(bars=2, bpm=90, signs=[{"bar": 0, "end": 2}], parts=[Part(name="Lead", notes=notes)])
+    data = midi(score)
+    made = client.post("/api/import", params={"name": "Riff.mid"}, content=data).json()
+    assert (made["title"], made["bpm"], made["bars"]) == ("Riff", 90, 3)
+    back = client.get("/api/score", params={"song": made["song"]}).json()["score"]["parts"][0]
+    assert [(n["pitch"], n["start"], n["length"]) for n in back["notes"]] == [
+        *[(60, 0, 4), (64, 4, 8), (60, 16, 4), (64, 20, 8), (67, 32, 16)]
+    ]
+    assert client.post("/api/import", params={"name": "x.mid"}, content=b"no").status_code == 422
+    assert (
+        client.post("/api/import", params={"name": "x.musicxml"}, content=b"<no/>").status_code == 422
+    )
+
+
+def test_a_take_is_as_long_as_the_song_in_its_meter(client):
+    base = client.get("/api/score").json()
+    base["score"].update(bars=2, bpm=120, meters=[{"bar": 0, "beats": 3, "unit": 4}])
+    assert client.put("/api/score", json=base).status_code == 200
+    out = BytesIO()
+    wavfile.write(out, RATE, np.int16(32767 * np.concatenate([tone(), tone()])))
+    [take] = client.post("/api/capture", params={"bars": 1}, content=out.getvalue()).json()
+    assert take["bars"] == 1.5
+
+
+@pytest.mark.parametrize("seed", range(1, 7))
+def test_any_edit_is_a_song(seed):
+    """The page's edits, a random row of them: what each leaves is a score that the engine takes and engraves."""
+    made = subprocess.run(
+        ["node", "tests/fuzz.mjs", str(seed)],
+        cwd=server.ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert made.returncode == 0, made.stderr[-3000:]
+    for k, each in enumerate(json.loads(made.stdout)):
+        try:
+            score = Score.model_validate(each["score"])
+            assert order(score) == each["order"]
+            size = sum(e.length for part in score.parts for bar in measures(part, score) for e in bar)
+            assert size == pytest.approx(score.total * len(score.parts))
+            if k % 5 == 0:
+                render(score)
+        except Exception as e:
+            raise AssertionError(f"{each['did']}\n{json.dumps(each['score'])}") from e
