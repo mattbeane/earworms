@@ -1146,6 +1146,8 @@ $('keepVersion').onclick = async () => {
     error(e);
   }
 };
+// Pi shows a way out until it hears that this page is here.
+if (inPi) window.parent.postMessage({ earworms: 'ready' }, '*');
 songsPanel({ request, goTo, askPi: inPi ? askPi : null, song, pause: stop });
 request('songs')
   .then((songs) =>

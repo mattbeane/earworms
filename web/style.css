@@ -41,10 +41,10 @@ summary {
   background: none;
   border-radius: 8px;
   padding: 9px 13px;
-  transition: background 0.14s;
 }
 button:hover:not(:disabled),
 summary:hover {
+  transition: background 0.14s;
   background: #eaece3;
 }
 button:disabled {
