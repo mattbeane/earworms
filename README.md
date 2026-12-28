@@ -101,3 +101,7 @@ uv run python tests/browser.py
 `uv run python tests/browser.py webkit` runs the notation tests in the browser engine of Pi's Mac app (`uv run playwright install webkit` first). `tests/fuzz.mjs` chains random edits, and pytest checks that the engine takes and engraves every score they leave.
 
 The browser test uses a disposable data directory, a simulated microphone and a 220 Hz reference tone. It checks recording, cancellation, track release, take review, adding a third voice, timing and pitch drags, click entry, clef changes, undo, reload, and a four-bar song with a drag across a barline.
+
+## License
+
+Earworms is free software under the [GNU General Public License](LICENSE), version 3 or later. Two libraries it listens with, Parselmouth and cmudict, are under the same one. ACE Music Flash is a separate program with its own license.
