@@ -364,6 +364,8 @@ function inspect() {
     found = selection ? E.notesIn(score, selection) : [],
     rest = selection && !found.length && !selection.bars;
   const last = selection?.last ?? selection?.p;
+  if (selection?.tie !== undefined || document.querySelector('#staff .tie.sel'))
+    for (const t of ties()) t.arc.classList.toggle('sel', !!selection && t.at === selection.tie && t.p === selection.p);
   all('#staff [data-start]').forEach((e) =>
     e.classList.toggle(
       'sel',
@@ -374,7 +376,9 @@ function inspect() {
         +e.dataset.start < selection.to - 1e-6,
     ),
   );
-  $('selection').textContent = selection
+  $('selection').textContent = selection?.tie !== undefined
+    ? 'Tie  /  Delete makes two notes of it, Delete again takes the second one out'
+    : selection
     ? (last > selection.p ? '' : score.parts[selection.p].name + '  /  ') +
       E.pickedName(score, selection) +
       (selection.bars ? '' : '  /  ' + beatName(found[0]?.start ?? selection.from))
@@ -637,6 +641,44 @@ function signNear(e) {
   }
   return best?.sign ?? e.target.closest?.('.rest') ?? null;
 }
+// The arcs, each with its note and the time of the head it leads to. The engraving draws them without saying whose they are:
+// that is told from where they end, or, for one that runs off the end of a line, from where it starts.
+let arcs = null;
+function ties() {
+  const box = $('staff').getBoundingClientRect();
+  if (arcs?.svg === $('staff').firstChild && arcs.width === box.width) return arcs.all;
+  const heads = all('#staff .note[data-index]').map((sign) => {
+    const r = (sign.querySelector('.notehead') || sign).getBoundingClientRect();
+    return { p: +sign.dataset.part, i: +sign.dataset.index, at: +sign.dataset.start, r };
+  });
+  const found = [];
+  for (const arc of all('#staff .tie')) {
+    const r = arc.getBoundingClientRect();
+    let best = null;
+    for (const h of heads) {
+      const n = score.parts[h.p].notes[h.i],
+        off = Math.abs((r.top + r.bottom) / 2 - (h.r.top + h.r.bottom) / 2),
+        reach = h.r.width;
+      if (off > 4 * h.r.height) continue;
+      const into = Math.abs(h.r.left - r.right),
+        from = Math.abs(h.r.right - r.left);
+      if (h.at > n.start && into < reach && (!best || into + off < best.away)) best = { away: into + off, p: h.p, n, at: h.at };
+      const next = heads.find((k) => k.p === h.p && k.i === h.i && k.at > h.at);
+      if (next && from < reach && (!best || from + off + reach < best.away)) best = { away: from + off + reach, p: h.p, n, at: next.at };
+    }
+    if (best) found.push({ arc, p: best.p, n: best.n, at: best.at, left: r.left - box.left, right: r.right - box.left, top: r.top - box.top, bottom: r.bottom - box.top });
+  }
+  arcs = { svg: $('staff').firstChild, width: box.width, all: found };
+  return found;
+}
+// The tie a press is for: on its arc, or a few pixels off it, but not on a note.
+function tieNear(e) {
+  if (e.target === handle || e.target.closest?.('.note,.clef,.keySig,.meterSig,input')) return null;
+  const box = $('staff').getBoundingClientRect(),
+    x = e.clientX - box.left,
+    y = e.clientY - box.top;
+  return ties().find((t) => x >= t.left - 1 && x <= t.right + 1 && y >= t.top - 4 && y <= t.bottom + 4) ?? null;
+}
 const pressedOf = (sign) => {
   const p = +sign.dataset.part,
     n = score.parts[p]?.notes[+sign.dataset.index],
@@ -665,6 +707,14 @@ $('scroll').onpointerdown = (e) => {
     selection = E.pickBars(score, +staff.dataset.part, +staff.dataset.part, +staff.dataset.bar);
     inspect();
     return run(e.target.closest('.keySig') ? 'key' : 'meter');
+  }
+  const tie = pencil ? null : tieNear(e);
+  if (tie) {
+    e.preventDefault();
+    document.activeElement.blur();
+    msg();
+    selection = { ...E.pick(tie.p, tie.n), tie: tie.at };
+    return inspect();
   }
   const byHandle = e.target === handle,
     sign = pencil ? e.target.closest('.note,.rest') : signNear(e);
@@ -729,7 +779,7 @@ $('scroll').onpointermove = (e) => {
   if (!drag) {
     if (busy || e.pointerType === 'touch') return hidePreview();
     // Which one a press would be for.
-    const near = pencil ? null : signNear(e);
+    const near = pencil ? null : (tieNear(e)?.arc ?? signNear(e));
     if (near !== hovered) {
       hovered?.classList.remove('near');
       near?.classList.add('near');
@@ -965,6 +1015,11 @@ function staffKey(e) {
 
 const show = () => document.querySelector('#staff .sel')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 const ui = {
+  // The tie that is picked, else the first one of the picked note.
+  tie: () => {
+    const n = current();
+    return selection?.tie ?? (n && ties().find((t) => t.p === selection.p && t.n === n)?.at);
+  },
   act,
   score: () => score,
   sel: () => selection,
@@ -1158,13 +1213,14 @@ document.addEventListener('pointerdown', (e) => {
 $('scroll').oncontextmenu = (e) => {
   if (busy || !score.parts.length) return;
   e.preventDefault();
-  const sign = signNear(e),
-    pressed = sign ? pressedOf(sign)[0] : barUnder(e);
+  const tie = tieNear(e),
+    sign = tie ? null : signNear(e),
+    pressed = tie ? { ...E.pick(tie.p, tie.n), tie: tie.at } : sign ? pressedOf(sign)[0] : barUnder(e);
   if (!pressed) return;
   // On what is picked the menu is for all of it.
   const inside =
     selection && pressed.p >= selection.p && pressed.p <= (selection.last ?? selection.p) && pressed.from < selection.to && pressed.to > selection.from;
-  if (!inside) selection = pressed;
+  if (!inside || tie) selection = pressed;
   inspect();
   point.hidden = false;
   point.style.left = Math.max(4, Math.min(e.clientX, innerWidth - point.offsetWidth - 8)) + 'px';
@@ -1733,18 +1789,18 @@ $('tap').onclick = (e) => {
   $('redraft').textContent = 'Draft it again at ' + bpm;
   $('redraft').dataset.bpm = bpm;
 };
-$('redraft').onclick = async () => {
+const listenAgain = async (bpm) => {
   if (busy || sending) return;
   stop();
   msg();
-  $('redraft').disabled = true;
+  $('redraft').disabled = $('afresh').disabled = true;
   $('saved').textContent = 'Listening again…';
   try {
     const prior = score;
     const data = await request(
       'songs/' + song + '/redraft',
       'POST',
-      JSON.stringify({ revision, bpm: +$('redraft').dataset.bpm }),
+      JSON.stringify({ revision, bpm }),
     );
     remember(prior);
     redo.length = 0;
@@ -1757,9 +1813,11 @@ $('redraft').onclick = async () => {
     $('saved').textContent = 'Saved locally';
     error(e);
   } finally {
-    $('redraft').disabled = false;
+    $('redraft').disabled = $('afresh').disabled = false;
   }
 };
+$('redraft').onclick = () => listenAgain(+$('redraft').dataset.bpm);
+$('afresh').onclick = () => listenAgain();
 $('keepVersion').onclick = async () => {
   try {
     const home = await fetch('/api/score?song=' + about.version_of).then((r) => r.json());

@@ -329,6 +329,48 @@ def test_notation(page, path, url):
     page.screenshot(path=os.environ.get("EARWORMS_SHOT", str(path / "long.png")) + ".notation.png")
 
 
+def test_ties(page, path, url):
+    """The arc of a tie is picked by a press and taken out by Delete; once more leaves the note shorter."""
+    ask = {"X-Earworms": "local", "Content-Type": "application/json"}
+    with urllib.request.urlopen(
+        urllib.request.Request(url + "/api/songs", b'{"title":"Ties"}', ask)
+    ) as answer:
+        made = json.load(answer)["song"]
+    home = path / "songs" / made / "score.json"
+    notes = [
+        {"start": 0, "length": 4, "pitch": 60, "word": ""},
+        {"start": 6, "length": 4, "pitch": 62, "word": "oh"},
+        {"start": 12, "length": 8, "pitch": 64, "word": ""},
+    ]
+    parts = [{"name": "Me", "notes": notes, "clips": []}]
+    home.write_text(json.dumps({"title": "Ties", "bpm": 90, "bars": 2, "sections": [], "parts": parts}))
+    page.goto(f"{url}/?song={made}")
+    page.wait_for_selector("#staff .tie")
+    assert page.locator("#staff .tie").count() == 2
+
+    def held():
+        page.wait_for_timeout(500)
+        return [(n["start"], n["length"]) for n in json.loads(home.read_text())["parts"][0]["notes"]]
+
+    x, y = center(page.locator("#staff .tie").first)
+    page.mouse.move(x, y)
+    expect(page.locator("#staff .tie.near")).to_have_count(1)
+    page.mouse.click(x, y)
+    expect(page.locator("#staff .tie.sel")).to_have_count(1)
+    expect(page.locator("#selection")).to_contain_text("Tie")
+    page.keyboard.press("Backspace")
+    assert held() == [(0, 4), (6, 2), (8, 2), (12, 8)]
+    page.keyboard.press("Backspace")
+    assert held() == [(0, 4), (6, 2), (12, 8)]
+    # Over the barline, by the key, from the note itself.
+    page.mouse.click(*center(page.locator('#staff .note[data-start="12"] .notehead')))
+    page.keyboard.press("Alt+t")
+    assert held() == [(0, 4), (6, 2), (12, 4), (16, 4)]
+    expect(page.locator("#staff .tie")).to_have_count(0)
+    page.keyboard.press("Meta+z")
+    assert held()[-1] == (12, 8)
+
+
 def test_full_songs(page, path, url):
     """Options play from the part that is pressed, one at a time, and keep what is said of them."""
     ask = {"X-Earworms": "local", "Content-Type": "application/json"}
@@ -403,7 +445,10 @@ def test_full_songs(page, path, url):
     page.click("#yolo button")
     page.wait_for_function("window.asked?.earworms === 'yolo'")
     assert page.evaluate("window.asked") == {"earworms": "yolo", "song": made, "steer": "bossa"}
+    # Inside Pi's app another song is another page of the same: the staff of the option, a version of this song.
     first.get_by_role("button", name="Put on the staff").click()
+    page.wait_for_url(lambda at: made not in at)
+    expect(page.locator("#title")).to_have_text("Hook (A)")
 
 
 HEARD = """(() => {
@@ -588,7 +633,7 @@ def test_longer(page, path, url):
     page.fill("#scrapLine", "Peas are the couch of the garden")
     page.keyboard.press("Enter")
     expect(page.locator("#songList")).to_contain_text("Peas are the couch")
-    assert page.locator("#songList li").count() == 8
+    assert page.locator("#songList li").count() == 9
     assert page.locator("text=Work on it with Pi").count() == 0
     page.screenshot(path=os.environ.get("EARWORMS_SHOT", str(path / "long.png")) + ".songs.png")
     page.click("#closeSongs")
@@ -617,6 +662,7 @@ def exercise(path, url):
             test_notation(page, path, url)
             test_sounds_at_once(page, path, url)
             test_full_songs(page, path, url)
+            test_ties(page, path, url)
             assert not errors, errors
             return
         browser = pw.chromium.launch(
@@ -680,6 +726,7 @@ def exercise(path, url):
         test_notation(page, path, url)
         test_sounds_at_once(page, path, url)
         test_full_songs(page, path, url)
+        test_ties(page, path, url)
         page.goto(url + "/?song=main")
         page.wait_for_selector("#staff .note")
         test_longer(page, path, url)

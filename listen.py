@@ -248,11 +248,53 @@ def held(pitch, weight, sung_in):
     return out
 
 
-def reattacks(loud, voiced):
-    """Frames where a new note is struck without words: the voice comes back after a gap or a dip."""
-    smooth = ndimage.gaussian_filter1d(np.where(voiced, loud, loud.min()), 1.0)
-    dips, _ = signal.find_peaks(-smooth, prominence=4)
-    return dips
+def attack(y):
+    """How much new sound comes in at each time: seconds, and the rise over the bands an ear hears. A syllable shows in it that
+    neither loudness nor pitch does: the da-ba-da on one held note."""
+    f, t, power = signal.stft(y, HEARING, nperseg=512, noverlap=384)
+    power = abs(power)
+    edges = 700 * (10 ** (np.linspace(np.log10(1 + 100 / 700), np.log10(1 + 6500 / 700), 34)) - 1)
+    bands = np.stack(
+        [power[(f >= a) & (f <= max(b, a + 32))].mean(0) for a, b in zip(edges[:-2], edges[2:])]
+    )
+    bands = np.log10(bands + 0.02 * np.percentile(bands, 95) + 1e-9)
+    bands = ndimage.gaussian_filter1d(bands, 1.2, axis=1)
+    return t[3:] - 0.012, np.maximum(bands[:, 3:] - bands[:, :-3], 0).mean(0)
+
+
+def pulse(t, rise):
+    """The time between the even attacks people sing in, mostly eighths, and how surely there is one (0.2 is a steady one)."""
+    if len(t) < 250:
+        return 0.0, 0.0
+    step = t[1] - t[0]
+    x = np.maximum(rise - ndimage.uniform_filter1d(rise, round(0.5 / step)), 0)
+    x = x - x.mean()
+    size = 2 * len(x)
+    alike = np.fft.irfft(abs(np.fft.rfft(x, size)) ** 2)[: len(x)]
+    if alike[0] <= 0:
+        return 0.0, 0.0
+    alike = ndimage.gaussian_filter1d(alike / alike[0], 1.5)
+    gaps, lags = np.arange(0.14, 0.62, 0.002), np.arange(len(alike)) * step
+    # One after the next, and the one after that.
+    score = sum(w * np.interp(k * gaps, lags, alike) for k, w in ((1, 1), (2, 0.6), (3, 0.3)))
+    peaks, _ = signal.find_peaks(score)
+    if not len(peaks):
+        return 0.0, 0.0
+    best = peaks[np.argmax(score[peaks])]
+    return float(gaps[best]), float(max(0, score[best]))
+
+
+def strikes(y):
+    """When a new syllable starts, in seconds: the strongest attacks that are no closer than the pulse allows."""
+    t, rise = attack(y)
+    gap, _ = pulse(t, rise)
+    apart = float(np.clip(0.42 * (gap or 0.25), 0.09, 0.16))
+    peaks, _ = signal.find_peaks(rise, prominence=max(0.025, 0.25 * np.percentile(rise, 95)))
+    kept = []
+    for i in sorted(peaks, key=lambda i: -rise[i]):
+        if all(abs(t[i] - u) > apart for u in kept):
+            kept.append(float(t[i]))
+    return np.sort(kept)
 
 
 def listen(y, words, aligner_path):
@@ -307,6 +349,7 @@ def listen(y, words, aligner_path):
         stretches.append((0, len(t), None, ""))
 
     drift = tuning(pitch[voiced], (weight * np.exp(-abs(np.gradient(pitch)) / 0.2))[voiced])
+    struck_at = strikes(y)
     raw = []  # start, end, pitch as sung, word
     for lo, hi, vowel, text in stretches:
         at = np.flatnonzero(voiced[lo:hi]) + lo
@@ -318,19 +361,24 @@ def listen(y, words, aligner_path):
             continue
         if not len(at):
             continue
-        cuts = np.flatnonzero(np.diff(at) > (9 if vowel is not None else 3)) + 1
+        cuts = np.flatnonzero(np.diff(at) > (9 if vowel is not None else 4)) + 1
         groups = np.split(at, cuts)
         if vowel is None:
-            struck = lo + reattacks(loud[lo:hi], voiced[lo:hi]) if hi - lo > 6 else []
+            # Without words a syllable is what lies between two attacks. One right at the edge of the voice is that edge.
             groups = [
                 part
                 for g in groups
-                for part in np.split(g, np.searchsorted(g, struck))
-                if len(part) >= 5
+                for part in np.split(
+                    g,
+                    np.searchsorted(
+                        t[g], [u for u in struck_at if t[g[0]] + 0.09 < u < t[g[-1]] - 0.07]
+                    ),
+                )
+                if len(part) >= (5 if marks else 4)
             ]
         first = True
         for g in groups:
-            for i, j, value in held(pitch[g], weight[g], vowel is not None):
+            for i, j, value in held(pitch[g], weight[g], True):
                 start = vowel if first and vowel is not None else t[g[i]]
                 end = t[g[j - 1]] + 0.016
                 if first or end - start >= 0.07:
@@ -346,8 +394,8 @@ def listen(y, words, aligner_path):
     if not raw:
         return []
 
-    values = np.array([n[2] - drift for n in raw])
     long = np.array([min(n[1] - n[0], 0.6) for n in raw])
+    values = np.array([n[2] - drift for n in raw])
     # Between two semitones, the one the rest of the song uses more.
     use = np.zeros(12)
     for v, w in zip(values, long):

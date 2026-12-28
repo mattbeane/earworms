@@ -81,6 +81,7 @@ export function commands(ui) {
   add('Notes', 'longer', 'A 16th longer', ']', () => ui.nudge(1));
   add('Notes', 'push', 'New lengths push what follows', '', ui.push, { on: () => true, pressed: ui.pushing });
   add('Notes', 'tie', 'Hold on (tie)', 't', () => act(E.tied, ui.length()), { on: some, rule: true });
+  add('Notes', 'untie', 'Take out the tie', 'alt+t', () => act(E.untied, ui.tie()), { on: () => ui.tie() !== undefined, point: true });
   add('Notes', 'split', 'Split in two', '', () => act(E.split), { on: some, point: true });
   for (const [n, label] of Object.entries(TUPLETS))
     add('Notes', 'tuplet' + n, label, ['shift+' + n, 'mod+' + n], () => act(E.tupled, +n), { rule: n === '2' });

@@ -3,6 +3,7 @@
 import re
 import subprocess
 from functools import lru_cache
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,7 +12,7 @@ import parselmouth as pm
 from scipy import signal
 from scipy.io import wavfile
 
-from listen import listen, repeat, track
+from listen import attack, listen, pulse, repeat, track
 from notation import BAR, BARS_MAX, Note
 
 RATE = 24000
@@ -146,6 +147,11 @@ def comes_round(y):
     return repeat(track(for_models(y))) if len(y) > RATE else (0.0, 0.0)
 
 
+def evenly(y):
+    """The time between the attacks a recording is sung in, and how even they are."""
+    return pulse(*attack(for_models(y)))
+
+
 def fit_grid(onsets, bpm, slack=0.035, twins=None, width=16):
     """
     The sixteenths a singer meant, at about this tempo, and how badly they fit. Follows the singer's clock, which leans
@@ -180,6 +186,48 @@ def fit_grid(onsets, bpm, slack=0.035, twins=None, width=16):
     return cost / len(onsets), np.array(places)
 
 
+def fit_pulse(onsets, bpm, width=80):
+    """
+    The same for scat, which has no words to say where a line goes but runs in even eighths: each attack is measured from
+    the one before it, and after a breath the next phrase comes in on the beat, wherever the clock has got to.
+    """
+    tick = 15 / bpm
+
+    def odd(place):
+        return 1.0 * (place % 2) + 0.15 * (place % 4 > 0)
+
+    # Each reading: its cost, when its first sixteenth was, where the singer's own clock is, and the notes' places.
+    readings = [
+        (odd(place) + 0.3 * (place > 0), float(onsets[0]) - place * tick, float(onsets[0]), (place,))
+        for place in range(4)
+    ]
+    for before, now in pairwise(onsets):
+        breath = min(max(0.0, (now - before) / tick - 3.4), 4)
+        slack = 0.5 * (1 + 0.35 * breath)
+        best = {}
+        for cost, zero, here, places in readings:
+            middle = (now - here) / tick
+            for steps in range(max(1, int(np.floor(middle - 1))), max(1, int(np.ceil(middle + 1))) + 1):
+                at, slip = places[-1] + steps, middle - steps
+                # Not so far from the recording that the two can't be followed together.
+                away = (now - zero - at * tick) / 0.5
+                total = cost + min((slip / slack) ** 2, 9) + odd(at) + away**2
+                if at not in best or total < best[at][0]:
+                    best[at] = (total, zero, float(now - 0.3 * slip * tick), (*places, at))
+        readings = sorted(best.values(), key=lambda r: r[0])[:width]
+    cost, *_, places = readings[0]
+    return cost / len(onsets), np.array(places)
+
+
+def pulse_tempo(onsets, gap):
+    """Beats a minute of someone whose attacks come every `gap` seconds: that is an eighth, or a quarter if they are slow."""
+    middle = min((30 / gap, 60 / gap, 15 / gap), key=lambda bpm: abs(np.log2(bpm / 100)))
+    choices = [bpm for bpm in np.arange(middle * 0.97, middle * 1.03, 0.5) if 45 <= bpm <= 200]
+    return float(
+        min(choices, key=lambda b: fit_pulse(onsets, b)[0] + 0.05 * abs(np.log(b / middle)) / 0.03)
+    )
+
+
 def find_twins(notes, least=4):
     """The notes that repeat an earlier line, by its words: each one's index to that of the one it repeats."""
     words = [re.sub(r"[^a-z]", "", n.word.lower()) for n in notes]
@@ -199,11 +247,12 @@ def find_twins(notes, least=4):
     return twins
 
 
-def find_tempo(onsets, around=None, twins=None, again=(0.0, 0.0)):
+def find_tempo(onsets, around=None, twins=None, again=(0.0, 0.0), beat=(0.0, 0.0)):
     """
     Beats a minute. Any rhythm fits a fast enough grid, so ordinary tempos win a tie, and a line that comes round
     again does it after whole bars: by its words (`twins`), or else by its tune (`again`: after how many seconds, how
-    surely). `around` is what the singer says.
+    surely). `beat` is the time between the attacks that come evenly, and how surely: a song without words has little else.
+    `around` is what the singer says.
     """
     onsets = np.asarray(onsets, dtype=float)
     if len(onsets) < 4:
@@ -217,13 +266,32 @@ def find_tempo(onsets, around=None, twins=None, again=(0.0, 0.0)):
     else:
         lags, sure = np.array([again[0]]), min(0.5, 2 * again[1])
 
+    gap, steady = beat
+    # The tune coming round tells whole bars only of someone who doesn't stop to breathe: the pulse knows better.
+    if steady > 0.15 and not twins:
+        sure *= 0.3
+
+    def off(bpm):
+        """How far the pulse is from the eighths, quarters or sixteenths of a tempo: 1 is another tempo."""
+        if not gap or around:
+            return 0
+        return min(
+            min((np.log(gap * bpm / 15 / n) / 0.025) ** 2, 1) + w
+            for n, w in ((2, 0), (4, 0.25), (1, 0.4))
+        )
+
     def cost(bpm):
         usual = 0 if around else 0.8 * (np.log2(bpm / 100) / 0.5) ** 2
         bars = lags * bpm / 240
         # Off by a sixteenth or two is a singer. Off by a beat is another tempo.
         whole = np.mean(np.minimum((16 * (bars - np.round(bars)) / 2) ** 2, 4)) / 4
         # Tight against the clock at any tempo: a wrong grid is no better for being finer.
-        return fit_grid(onsets, bpm, 0.035 * np.sqrt(100 / bpm), twins)[0] + usual + sure * whole
+        return (
+            fit_grid(onsets, bpm, 0.035 * np.sqrt(100 / bpm), twins)[0]
+            + usual
+            + sure * whole
+            + 5 * min(steady, 0.3) * off(bpm)
+        )
 
     return float(min(choices, key=cost))
 
@@ -252,15 +320,20 @@ def write_down(notes, at, tick, total):
     return placed
 
 
-def on_grid(notes, bpm=None, pickup=0, again=(0.0, 0.0)):
+def on_grid(notes, bpm=None, pickup=0, again=(0.0, 0.0), beat=(0.0, 0.0)):
     """
     Free notes on a grid that follows the singer: `(bpm, downbeat, bars, notes)`, the downbeat in seconds of the
     recording (negative for one before it starts). With `pickup`, that many sixteenths come before the first full bar.
     """
     onsets = np.array([n.start for n in notes])
     twins = find_twins(notes)
-    bpm = find_tempo(onsets, bpm, twins, again)
-    at = fit_grid(onsets, bpm, twins=twins)[1]
+    scat = len(onsets) >= 8 and np.mean([bool(n.word) for n in notes]) < 0.1 and beat[1] > 0.15
+    if scat:
+        bpm = bpm or pulse_tempo(onsets, beat[0])
+        at = fit_pulse(onsets, bpm)[1]
+    else:
+        bpm = find_tempo(onsets, bpm, twins, again, beat)
+        at = fit_grid(onsets, bpm, twins=twins)[1]
     if pickup:
         at = at - at[0] + BAR - pickup
     # The tempo they averaged keeps the recording and the notes together over the whole song.

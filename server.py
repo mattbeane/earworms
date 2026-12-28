@@ -29,6 +29,7 @@ from vocals import (
     comes_round,
     decode,
     draft,
+    evenly,
     for_models,
     from_downbeat,
     on_grid,
@@ -409,7 +410,7 @@ def drafted(title, whole, text, bpm=None, pickup=0):
         bars = min(BARS_MAX, max(1, -(-len(whole) // round(RATE * 2.4))))
         bpm, downbeat, placed = bpm or 100, 0.0, []
     else:
-        bpm, downbeat, bars, placed = on_grid(notes, bpm, pickup, comes_round(whole))
+        bpm, downbeat, bars, placed = on_grid(notes, bpm, pickup, comes_round(whole), evenly(whole))
         # The recording may ring on after its last note.
         bars = min(BARS_MAX, max(bars, int((len(whole) / RATE - downbeat) / (240 / bpm))))
     name = uuid4().hex + ".wav"

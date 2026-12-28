@@ -15,6 +15,8 @@ Open [the score in Chrome](http://127.0.0.1:4177). Leave the server running. The
 
 **Songs** are in the menu at the top. **All songs** lists them, with the recordings waiting in the inbox. There you can also sing a new one without a tempo, add recordings, type a line, or shelve a song. Recordings dropped anywhere on the page become songs. **New song** starts an empty one. Set its length in bars beside the tempo. You can lengthen a song at any time, and it will not cut bars that hold music.
 
+**Listen again** drafts a recording anew, for songs from before the listener learned something. Undo brings the old notes back.
+
 **If a draft's rhythm looks wrong,** tap along to Voices with **Tap the tempo**, then draft it again at that tempo.
 
 **Record** plays the song once so you can listen, then records each repeat as a separate take, as long as the song. Choose **Use my own** to estimate pitch, rhythm and words, or match a part to reuse its rhythm and lyrics. Click **Finish take** to stop early. Cancel discards that recording session. Under **Takes**, listen alone or against the loop and add the pass you like. The latest 80 saved takes appear here. Imports use the length of the song after leading silence.
@@ -61,7 +63,7 @@ curl -fsSL https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/downl
 
 ## How it listens
 
-A sung line slides and scoops, so pitch alone doesn't say where its notes are. `listen.py` goes by syllables. A speech model writes the words, an aligner finds when each letter is sung, and each syllable gets the pitch it settles on, or several where it holds several. Words the aligner can't find in the sound are dropped, since speech models make up lyrics for scat. Where there are no words, dips in loudness and settled pitches mark the notes. `vocals.py` then finds the tempo and rhythm together. A line whose words come round again is taken to do so after whole bars.
+A sung line slides and scoops, so pitch alone doesn't say where its notes are. `listen.py` goes by syllables. A speech model writes the words, an aligner finds when each letter is sung, and each syllable gets the pitch it settles on, or several where it holds several. Words the aligner can't find in the sound are dropped, since speech models make up lyrics for scat. Where there are no words, a syllable is still an attack: the listener finds where new sound comes in, and each stretch between two attacks gets the pitch it settles on. `vocals.py` then finds the tempo and rhythm together. People sing in even eighths, and the time between their attacks gives the tempo of scat, where each phrase comes in on the beat again after a breath. A line whose words come round again is taken to do so after whole bars.
 
 Pitch detection works without either model, less well. Both go in the data folder:
 
@@ -73,7 +75,7 @@ curl -fL https://dl.fbaipublicfiles.com/mms/torchaudio/ctc_alignment_mling_uroma
 
 A smaller whisper.cpp model works as `whisper.bin`. Restart after adding one. Everything runs on this computer.
 
-Expect to correct fast flutters inside one syllable, which are quicker than the sixteenth-note grid, and half-whispered syllables, which borrow the pitch beside them. Scat has no words to go by and comes out rougher. Use a quiet room.
+Expect to correct fast flutters inside one syllable, which are quicker than the sixteenth-note grid, and half-whispered syllables, which borrow the pitch beside them. Scat has no words to go by: expect about one note in ten to be off by more than a semitone, mostly in slides. Use a quiet room.
 
 ## Songs from recordings
 

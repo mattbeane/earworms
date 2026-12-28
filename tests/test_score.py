@@ -17,7 +17,7 @@ import server
 from importers import from_musicxml
 from listen import Sung, spoken_vowels, syllables
 from notation import BAR, Clip, Note, Part, Score, Section, measures, midi, order, q, render, score_xml
-from vocals import RATE, draft, find_twins, on_grid, spoken
+from vocals import RATE, draft, evenly, find_twins, on_grid, spoken, sung
 
 
 def single(pitch=60, start=0, length=4, word="tone"):
@@ -612,3 +612,45 @@ def test_full_songs_over_http(client, tmp_path, monkeypatch):
     assert (version["title"], version["version_of"], version["bars"]) == ("T (A)", made, 10)
     assert client.delete(f"{at}/A").json()["options"] == []
     assert client.get(f"{at}/A/x.mp3").status_code == 404
+
+
+def scat(line, pulse=0.28, breath=0.2, lean=0.0):
+    """Sung nonsense: each `(pitch, eighths)` a new vowel on an unbroken voice, `None` a breath of any length."""
+    out, phase = [np.zeros(int(RATE * 0.3))], 0.0
+    for k, (pitch, eighths) in enumerate(line):
+        n = int(RATE * (eighths * pulse + (breath if pitch is None else 0)))
+        if pitch is None:
+            out.append(np.zeros(n))
+            continue
+        t = np.arange(n) / RATE
+        # Scooped into from below, as people do.
+        f = 440 * 2 ** ((pitch + lean - 69 - 1.5 * np.exp(-t / 0.025)) / 12)
+        turn = phase + 2 * np.pi * np.cumsum(f) / RATE
+        phase = turn[-1]
+        # "n" for a moment, then one vowel or another.
+        open_ = 1 / (1 + np.exp(-(t - 0.045) / 0.006))
+        formants = [(700, 1200), (450, 900)][k % 2]
+        sound = sum(
+            np.sin(h * turn)
+            * (0.3 / h if h < 3 else open_ * sum(np.exp(-(((h * f - c) / 160) ** 2)) for c in formants))
+            for h in range(1, 14)
+        )
+        out.append(sound)
+    y = np.concatenate([*out, np.zeros(int(RATE * 0.3))])
+    y += np.random.default_rng(0).normal(0, 0.003, len(y))
+    return (0.5 * y / np.max(abs(y))).astype(np.float32)
+
+
+def test_scat_is_heard_in_even_eighths():
+    phrase = [(47, 1), (51, 1), (51, 1), (51, 1), (52, 1), (52, 1), (50, 1), (46, 1)]
+    answer = [(54, 1), (55, 2), (53, 1), (50, 1), (48, 1), (46, 1)]
+    # A breath that is no number of beats, and a singer a third of a semitone flat.
+    line = [*phrase, (None, 1), *answer, (None, 1), *phrase, (None, 1), *answer]
+    y = scat(line, lean=-0.33)
+    bpm, _, _, placed = on_grid(sung(y), beat=evenly(y))
+    assert abs(bpm - 107) < 5
+    assert [n.pitch for n in placed] == [p for p, _ in line if p]
+    assert np.mean([n.start % 2 == 0 for n in placed]) > 0.9
+    # Four on one pitch are four notes.
+    starts = [n.start for n in placed[:8]]
+    assert starts == list(range(starts[0], starts[0] + 16, 2))

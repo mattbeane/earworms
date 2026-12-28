@@ -209,3 +209,13 @@ test('repeats, voices, and picking whole measures', () => {
   assert.deepEqual(E.stepBar(DEEP, bar(0), 1, true), bar(0, 1));
   assert.deepEqual(E.barsOf(DEEP, { p: 0, from: 20, to: 40 }), [1, 2]);
 });
+
+test('a tie taken out leaves two notes, the second one picked', () => {
+  const score = { bpm: 90, bars: 2, sections: [], parts: [{ name: 'A', clips: [], notes: [{ pitch: 60, start: 12, length: 8, word: 'oh' }] }] };
+  const picked = { ...E.pick(0, score.parts[0].notes[0]), tie: 16 };
+  const { score: next, sel } = E.erased(score, picked);
+  assert.deepEqual(next.parts[0].notes.map((n) => [n.start, n.length, n.word]), [[12, 4, 'oh'], [16, 4, '']]);
+  // Taken out as well, the note is only shorter.
+  assert.deepEqual(E.erased(next, sel).score.parts[0].notes.map((n) => [n.start, n.length]), [[12, 4]]);
+  assert.equal(E.untied(score, picked, 12), null);
+});

@@ -9,7 +9,7 @@ The list is the common ground of MuseScore Studio 4's handbook, with its table o
 | **Repeat** a selection | R, or several times |
 | **Clear** a range or a measure | Backspace. A whole measure loses its singing there too |
 | **Measures**: insert before, after, many, at the end; delete; duplicate; trim | ⇧⌘I, ⌘B, ⌘⌫, ⌘D, and the Measures menu |
-| **Lengths** from 64th to whole, dots, ties, halve and double | 1 to 7, `.`, T, Q, W, `[` and `]` |
+| **Lengths** from 64th to whole, dots, ties, halve and double | 1 to 7, `.`, T (⌥T, or a press on the arc and Delete takes a tie out), Q, W, `[` and `]` |
 | **Tuplets**, 2 to 9 | Shift with the number; again for a plain note |
 | **Enter notes** by mouse, letters, a piano on the screen, a MIDI keyboard | N, A to G, P, and Play → MIDI keyboard (Chrome) |
 | **Chords** by letter and by interval | Shift with the letter; Option with 2 to 8, with Shift below |

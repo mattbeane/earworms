@@ -1501,3 +1501,13 @@ body.dropping {
   color: var(--soft);
   font-size: 13px;
 }
+
+#staff .tie {
+  cursor: pointer;
+}
+#staff .tie.near path,
+#staff .tie.sel path {
+  fill: var(--red);
+  stroke: var(--red);
+  stroke-width: 26;
+}
