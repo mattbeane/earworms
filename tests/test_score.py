@@ -576,3 +576,20 @@ def test_the_sound_check_keeps_what_was_heard(client, tmp_path):
     assert client.post("/api/sound-check", json=said).status_code == 200
     assert json.loads((tmp_path / "sound-check.json").read_text())["said"] == said["said"]
     assert client.post("/api/sound-check", content=b"[").status_code == 422
+
+
+def test_a_bakeoff_is_heard_blind(client, tmp_path):
+    assert client.get("/api/bakeoff").json() == {"songs": [], "said": {}}
+    (tmp_path / "yolo/blind").mkdir(parents=True)
+    (tmp_path / "yolo/blind/0123abcd.mp3").write_bytes(b"x")
+    (tmp_path / "yolo/blind.json").write_text(
+        json.dumps([{"id": "0123abcd", "title": "T", "by": "ace"}])
+    )
+    assert client.put("/api/bakeoff", json={"song": "0123abcd", "rating": "share"}).status_code == 200
+    assert client.put("/api/bakeoff", json={"song": "ffffffff", "rating": "share"}).status_code == 404
+    heard = client.get("/api/bakeoff").json()
+    assert heard == {
+        "songs": [{"id": "0123abcd", "title": "T"}],
+        "said": {"0123abcd": {"rating": "share", "note": ""}},
+    }
+    assert client.get("/api/bakeoff/0123abcd").content == b"x"

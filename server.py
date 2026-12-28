@@ -594,6 +594,44 @@ async def draft_again(song: str, data: Again):
     return await run_in_threadpool(redraft, song, data)
 
 
+@app.get("/api/bakeoff")
+def bakeoff():
+    """Songs made from the same score by different models, to be heard without knowing which is which."""
+    try:
+        found = json.loads((HOME / "yolo" / "blind.json").read_text())
+    except FileNotFoundError:
+        found = []
+    try:
+        said = json.loads((HOME / "yolo" / "heard.json").read_text())
+    except FileNotFoundError:
+        said = {}
+    return {"songs": [{k: v for k, v in s.items() if k != "by"} for s in found], "said": said}
+
+
+@app.get("/api/bakeoff/{ident}")
+def bakeoff_song(ident: str):
+    path = HOME / "yolo" / "blind" / f"{ident}.mp3"
+    if not re.fullmatch(r"[0-9a-f]{8}", ident) or not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, media_type="audio/mpeg")
+
+
+class Heard(BaseModel):
+    song: str = PydanticField(pattern=r"^[0-9a-f]{8}$")
+    rating: Literal["share", "fine", "no"] | None = None
+    note: str = PydanticField("", max_length=2000)
+
+
+@app.put("/api/bakeoff")
+def bakeoff_heard(heard: Heard):
+    path = HOME / "yolo" / "heard.json"
+    if not (HOME / "yolo" / "blind" / f"{heard.song}.mp3").is_file():
+        raise HTTPException(404)
+    said = json.loads(path.read_text()) if path.is_file() else {}
+    write(path, {**said, heard.song: heard.model_dump(exclude={"song"})})
+    return {}
+
+
 CHECK_NOTE = HOME / "sound-check.wav"
 
 

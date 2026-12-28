@@ -40,6 +40,10 @@ A press sounds at once: recordings are decoded while the page opens, and each no
 
 **Voices** plays original takes and uses keys for written parts. **Keys** plays the current notation, including edits. **Both** lets you compare. Audio takes retain the original pitch and timing. Export MusicXML or MIDI for further editing.
 
+## Full songs (in progress)
+
+`yolo.py` writes a song as a two-voice ABC score, one sung line and one instrument's answers, and has a model make a full song from it: ACE Music's API (15 cents a song, the key in `~/.config/earworms/ace-key`) or ACE Music Flash on this computer (`acemusic`). There is no button for it yet. `/bakeoff.html` plays songs from `.local/yolo` without saying which model made them. The API gets the score, words and style, never a recording.
+
 ## How it listens
 
 A sung line slides and scoops, so pitch alone doesn't say where its notes are. `listen.py` goes by syllables. A speech model writes the words, an aligner finds when each letter is sung, and each syllable gets the pitch it settles on, or several where it holds several. Words the aligner can't find in the sound are dropped, since speech models make up lyrics for scat. Where there are no words, dips in loudness and settled pitches mark the notes. `vocals.py` then finds the tempo and rhythm together. A line whose words come round again is taken to do so after whole bars.
