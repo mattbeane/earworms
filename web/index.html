@@ -249,6 +249,22 @@
           </div>
         </aside>
       </div>
+      <section id="full" aria-label="Full songs">
+        <div class="full-top">
+          <h2>Full songs</h2>
+          <form id="yolo" hidden>
+            <input id="steer" maxlength="500" placeholder="Any steer? “bossa”, “keep the chromatic bit”…" aria-label="Any steer for Pi" />
+            <button class="primary">Yolo</button>
+          </form>
+        </div>
+        <p id="yoloSaid" role="status"></p>
+        <p id="yoloElsewhere" hidden>Open this song in Pi to have full songs written around it.</p>
+        <p id="fullMissing" hidden>They are played by ACE Music Flash, which isn’t on this computer yet. The README says how to get it.</p>
+        <p id="fullHint" hidden>
+          Press a part to hear it from there. Then tell Pi what you want: “the hook of A2, the bridge of C6, in B’s style.”
+        </p>
+        <div id="options"></div>
+      </section>
       <footer>
         <span
           >Space to play &nbsp; · &nbsp; ⌘C ⌘V to copy and paste &nbsp; · &nbsp; ⌫ to clear &nbsp; · &nbsp; ? for every

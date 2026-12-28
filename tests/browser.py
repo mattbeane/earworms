@@ -329,6 +329,83 @@ def test_notation(page, path, url):
     page.screenshot(path=os.environ.get("EARWORMS_SHOT", str(path / "long.png")) + ".notation.png")
 
 
+def test_full_songs(page, path, url):
+    """Options play from the part that is pressed, one at a time, and keep what is said of them."""
+    ask = {"X-Earworms": "local", "Content-Type": "application/json"}
+    with urllib.request.urlopen(
+        urllib.request.Request(url + "/api/songs", b'{"title":"Hook"}', ask)
+    ) as answer:
+        made = json.load(answer)["song"]
+    home = path / "songs" / made
+    (home / "full").mkdir()
+    note = {"start": 0, "length": 8, "pitch": 60, "word": "Peas"}
+    for ident, source in (("A", "song"), ("B", "")):
+        pieces = [
+            {
+                "name": "Hook",
+                "bars": 4,
+                "key": "C",
+                "sung": [note],
+                "source": source,
+                "own": source == "song",
+            },
+            {"name": "Bridge", "bars": 4, "key": "C", "sung": [note], "chords": [[0, "Am"]]},
+        ]
+        option = {
+            "id": ident,
+            "name": "Bossa",
+            "style": "bossa nova",
+            "key": "C",
+            "bpm": 120,
+            "pieces": pieces,
+            "made": 1,
+        }
+        (home / "full" / f"{ident}.json").write_text(
+            json.dumps({**option, "status": "ready", "took": 9})
+        )
+        tone = [
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:duration=16",
+            "-b:a",
+            "64k",
+            home / "full" / f"{ident}.mp3",
+        ]
+        subprocess.run(["ffmpeg", "-v", "error", *tone], check=True)
+    page.goto(f"{url}/?song={made}")
+    expect(page.locator(".option h3")).to_have_text(["B Bossa", "A Bossa"])
+    expect(page.locator("#yolo")).to_be_hidden()
+    expect(page.locator("#yoloElsewhere")).to_be_visible()
+    first, second = (page.locator(f'[data-option="{ident}"]') for ident in "AB")
+    expect(first.locator(".mine")).to_have_text("A1Hook")
+    first.locator(".form button").nth(1).click()
+    expect(first.locator(".now")).to_have_text("A2Bridge")
+    second.locator(".full-play").click()
+    expect(second.locator(".now")).to_have_text("B1Hook")
+    expect(first.locator(".full-play")).to_have_attribute("aria-pressed", "false")
+    second.locator(".full-play").click()
+    expect(second.locator(".full-play")).to_have_attribute("aria-pressed", "false")
+    first.get_by_role("button", name="Fine").click()
+    first.get_by_label("Note on A").fill("that bridge")
+    first.get_by_label("Note on A").blur()
+    expect(page.locator("#msg")).to_be_hidden()
+    page.wait_for_timeout(300)
+    page.reload()
+    expect(first.locator('[aria-pressed="true"]')).to_have_text("Fine")
+    expect(first.get_by_label("Note on A")).to_have_value("that bridge")
+    second.get_by_role("button", name="Delete").click()
+    second.get_by_role("button", name="Delete B for good?").click()
+    expect(second).to_have_count(0)
+    page.goto(f"{url}/?song={made}&in=app")
+    page.evaluate("addEventListener('message', (e) => (window.asked = e.data))")
+    page.fill("#steer", "bossa")
+    page.click("#yolo button")
+    page.wait_for_function("window.asked?.earworms === 'yolo'")
+    assert page.evaluate("window.asked") == {"earworms": "yolo", "song": made, "steer": "bossa"}
+    first.get_by_role("button", name="Put on the staff").click()
+
+
 HEARD = """(() => {
   const start = AudioBufferSourceNode.prototype.start;
   window.heard = [];
@@ -511,7 +588,7 @@ def test_longer(page, path, url):
     page.fill("#scrapLine", "Peas are the couch of the garden")
     page.keyboard.press("Enter")
     expect(page.locator("#songList")).to_contain_text("Peas are the couch")
-    assert page.locator("#songList li").count() == 6
+    assert page.locator("#songList li").count() == 8
     assert page.locator("text=Work on it with Pi").count() == 0
     page.screenshot(path=os.environ.get("EARWORMS_SHOT", str(path / "long.png")) + ".songs.png")
     page.click("#closeSongs")
@@ -539,6 +616,7 @@ def exercise(path, url):
             page.wait_for_selector(".notehead")
             test_notation(page, path, url)
             test_sounds_at_once(page, path, url)
+            test_full_songs(page, path, url)
             assert not errors, errors
             return
         browser = pw.chromium.launch(
@@ -601,6 +679,7 @@ def exercise(path, url):
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
         test_notation(page, path, url)
         test_sounds_at_once(page, path, url)
+        test_full_songs(page, path, url)
         page.goto(url + "/?song=main")
         page.wait_for_selector("#staff .note")
         test_longer(page, path, url)

@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 from io import BytesIO
 
@@ -578,18 +579,36 @@ def test_the_sound_check_keeps_what_was_heard(client, tmp_path):
     assert client.post("/api/sound-check", content=b"[").status_code == 422
 
 
-def test_a_bakeoff_is_heard_blind(client, tmp_path):
-    assert client.get("/api/bakeoff").json() == {"songs": [], "said": {}}
-    (tmp_path / "yolo/blind").mkdir(parents=True)
-    (tmp_path / "yolo/blind/0123abcd.mp3").write_bytes(b"x")
-    (tmp_path / "yolo/blind.json").write_text(
-        json.dumps([{"id": "0123abcd", "title": "T", "by": "ace"}])
+def test_full_songs_over_http(client, tmp_path, monkeypatch):
+    from test_fullsong import BRIDGE, WHOLE, Pretend, heard, song
+
+    made = client.post("/api/songs", json={"title": "Hook"}).json()["song"]
+    base = client.get(f"/api/score?song={made}").json()
+    put = client.put(f"/api/score?song={made}", json={**base, "score": song().model_dump()})
+    assert put.status_code == 200, put.text
+    monkeypatch.setattr(server.full_songs, "model", Pretend())
+    monkeypatch.setattr(server.full_songs, "idle", 0.05)
+    monkeypatch.setattr(
+        server.full_songs,
+        "listen",
+        lambda path: heard(server.full_songs.get(path.parent.parent, path.stem)),
     )
-    assert client.put("/api/bakeoff", json={"song": "0123abcd", "rating": "share"}).status_code == 200
-    assert client.put("/api/bakeoff", json={"song": "ffffffff", "rating": "share"}).status_code == 404
-    heard = client.get("/api/bakeoff").json()
-    assert heard == {
-        "songs": [{"id": "0123abcd", "title": "T"}],
-        "said": {"0123abcd": {"rating": "share", "note": ""}},
-    }
-    assert client.get("/api/bakeoff/0123abcd").content == b"x"
+    at = f"/api/songs/{made}/full"
+    option = {"name": "Jazz", "style": "jazz trio", "key": "F#m", "bpm": 90, "parts": [WHOLE, BRIDGE]}
+    refused = client.post(at, json={"options": [{**option, "parts": [{"name": "V", "use": "Q1"}]}]})
+    assert (refused.status_code, "no part Q1" in refused.json()["detail"]) == (422, True)
+    assert client.post(at, json={"options": [option]}).json()["made"] == ["A"]
+    for _ in range(300):
+        [now] = client.get(at).json()["options"]
+        if now["status"] == "ready":
+            break
+        time.sleep(0.02)
+    assert (now["status"], [p["part"] for p in now["parts"]]) == ("ready", ["A1", "A2"])
+    assert client.get(f"{at}/A/anything.mp3").content.startswith(b"ID3")
+    client.put(f"{at}/A", json={"rating": "share"})
+    rated = client.put(f"{at}/A", json={"note": "the bridge!"}).json()["options"][0]
+    assert (rated["rating"], rated["note"]) == ("share", "the bridge!")
+    version = client.post(f"/api/songs/{made}/full-staff/A", json={}).json()
+    assert (version["title"], version["version_of"], version["bars"]) == ("T (A)", made, 10)
+    assert client.delete(f"{at}/A").json()["options"] == []
+    assert client.get(f"{at}/A/x.mp3").status_code == 404

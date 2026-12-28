@@ -1300,3 +1300,204 @@ body.dropping {
 .on-sign {
   cursor: pointer;
 }
+
+/* ---- Full songs */
+#full {
+  margin-top: 34px;
+}
+.full-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+}
+.full-top h2 {
+  margin: 0;
+  font-size: 24px;
+}
+#yolo {
+  display: flex;
+  flex: 1 1 380px;
+  max-width: 560px;
+  margin-left: auto;
+  gap: 8px;
+}
+#yolo[hidden] {
+  display: none;
+}
+#yolo input {
+  flex: 1;
+  min-width: 0;
+}
+#yolo button {
+  width: auto;
+  margin: 0;
+  height: 40px;
+  padding-block: 0;
+  padding-inline: 22px;
+}
+#full > p {
+  color: var(--soft);
+  margin: 10px 0 0;
+}
+#full > p:empty {
+  display: none;
+}
+#options {
+  display: grid;
+  gap: 14px;
+  margin-top: 16px;
+}
+.option {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px 18px;
+  display: grid;
+  gap: 12px;
+}
+.option > * {
+  min-width: 0;
+}
+.full-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.full-head h3 {
+  margin: 0;
+  font-size: 18px;
+}
+.full-head h3 b {
+  color: var(--green);
+  margin-right: 4px;
+}
+.full-time {
+  margin-left: auto;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+.full-play {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--green);
+  display: grid;
+  place-items: center;
+}
+.full-play:hover:not(:disabled) {
+  background: var(--ink);
+}
+.full-play::before {
+  content: '';
+  width: 14px;
+  height: 16px;
+  margin-left: 3px;
+  background: white;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+.full-play[aria-pressed='true']::before {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  clip-path: none;
+}
+.form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.form button {
+  flex: 1 1 74px;
+  display: grid;
+  justify-items: start;
+  gap: 1px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  font-size: 13px;
+  text-align: left;
+  color: var(--ink);
+  background: linear-gradient(to right, #bfe3d6 var(--done, 0%), #eeefe6 var(--done, 0%));
+}
+.form button.mine {
+  background: linear-gradient(to right, #ffbf4b var(--done, 0%), #fbeccb var(--done, 0%));
+}
+.form button:hover:not(:disabled) {
+  background: linear-gradient(to right, #a9d6c5 var(--done, 0%), #e2e5d8 var(--done, 0%));
+}
+.form button.mine:hover:not(:disabled) {
+  background: linear-gradient(to right, #f5b03a var(--done, 0%), #f6e0b0 var(--done, 0%));
+}
+.form button:disabled {
+  opacity: 1;
+  color: var(--soft);
+}
+.form button.now {
+  outline: 2px solid var(--green);
+}
+.form span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.option progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--green);
+}
+.full-status {
+  margin: 0;
+  color: var(--soft);
+}
+.option .says,
+.full-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.option .says button {
+  border: 1px solid var(--line);
+}
+.option .says [aria-pressed='true'] {
+  background: var(--teal);
+}
+.option input,
+#yolo input {
+  margin: 0;
+}
+.option input {
+  width: 100%;
+}
+.full-acts {
+  align-items: center;
+}
+.full-acts > * {
+  margin: 0;
+  padding: 6px 0;
+  text-decoration: none;
+  font-weight: 600;
+}
+.option details {
+  margin: 0;
+}
+.option summary {
+  padding: 6px 0;
+  border: 0;
+  background: none;
+}
+.option details h4 {
+  margin: 14px 0 2px;
+}
+.option details p {
+  margin: 4px 0;
+}
+.option .words {
+  white-space: pre-line;
+}
+.option .chords {
+  color: var(--soft);
+  font-size: 13px;
+}

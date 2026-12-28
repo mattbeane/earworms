@@ -20,13 +20,16 @@ from pydantic import BaseModel
 from pydantic import Field as PydanticField
 from starlette.concurrency import run_in_threadpool
 
+from fullsong import Flash, Order, Rating, Shelf, staff
 from importers import from_midi, from_musicxml
+from listen import track
 from notation import BAR, BARS_MAX, Clip, Label, Part, Score, midi, q, render, score_xml
 from vocals import (
     RATE,
     comes_round,
     decode,
     draft,
+    for_models,
     from_downbeat,
     on_grid,
     recognize,
@@ -262,12 +265,12 @@ async def new_song(data: NewSong):
     return row(make(score, about))
 
 
-class Shelf(BaseModel):
+class Shelved(BaseModel):
     shelved: bool
 
 
 @app.post("/api/songs/{song}/shelf")
-async def shelve(song: str, data: Shelf):
+async def shelve(song: str, data: Shelved):
     write(folder(song) / "meta.json", meta(song).model_copy(update=data.model_dump()).model_dump())
     return row(song)
 
@@ -594,42 +597,88 @@ async def draft_again(song: str, data: Again):
     return await run_in_threadpool(redraft, song, data)
 
 
-@app.get("/api/bakeoff")
-def bakeoff():
-    """Songs made from the same score by different models, to be heard without knowing which is which."""
-    try:
-        found = json.loads((HOME / "yolo" / "blind.json").read_text())
-    except FileNotFoundError:
-        found = []
-    try:
-        said = json.loads((HOME / "yolo" / "heard.json").read_text())
-    except FileNotFoundError:
-        said = {}
-    return {"songs": [{k: v for k, v in s.items() if k != "by"} for s in found], "said": said}
+def heard_in(path):
+    """A recording's times, pitches and how sure each is, for whoever looks for a tune in it."""
+    times, pitch, sure, _ = track(for_models(decode(path.read_bytes())))
+    return times, pitch, sure
 
 
-@app.get("/api/bakeoff/{ident}")
-def bakeoff_song(ident: str):
-    path = HOME / "yolo" / "blind" / f"{ident}.mp3"
-    if not re.fullmatch(r"[0-9a-f]{8}", ident) or not path.is_file():
+def homes():
+    return [HOME, *(p.parent for p in (HOME / "songs").glob("*/score.json"))]
+
+
+flash = Flash(os.getenv("EARWORMS_FLASH_URL", "http://127.0.0.1:23765"), HOME / "flash-started")
+full_songs = Shelf(homes, heard_in, flash)
+
+
+@app.get("/api/songs/{song}/full")
+def full(song: str):
+    """The full songs made of a song, and how far those being made are."""
+    return full_songs.state(folder(song))
+
+
+@app.post("/api/songs/{song}/full")
+def order_full(song: str, data: Order):
+    if not full_songs.model.program:
+        raise HTTPException(409, "ACE Music Flash isn’t installed. Earworms’ README says how.")
+    made = full_songs.order(folder(song), read(song)[1], data.options)
+    return {"made": [o.id for o in made], **full_songs.state(folder(song))}
+
+
+def option_of(song, ident):
+    try:
+        return full_songs.get(folder(song), ident)
+    except KeyError as e:
+        raise HTTPException(404, f"There is no option {ident[:8]}.") from e
+
+
+@app.get("/api/songs/{song}/full/{ident}/{name}.mp3")
+def full_audio(song: str, ident: str, name: str):
+    """`name` is what a saved copy is called."""
+    path = folder(song) / "full" / f"{option_of(song, ident).id}.mp3"
+    if not path.is_file():
         raise HTTPException(404)
     return FileResponse(path, media_type="audio/mpeg")
 
 
 class Heard(BaseModel):
-    song: str = PydanticField(pattern=r"^[0-9a-f]{8}$")
-    rating: Literal["share", "fine", "no"] | None = None
-    note: str = PydanticField("", max_length=2000)
+    rating: Rating | None = None
+    note: str = PydanticField(default="", max_length=2000)
 
 
-@app.put("/api/bakeoff")
-def bakeoff_heard(heard: Heard):
-    path = HOME / "yolo" / "heard.json"
-    if not (HOME / "yolo" / "blind" / f"{heard.song}.mp3").is_file():
-        raise HTTPException(404)
-    said = json.loads(path.read_text()) if path.is_file() else {}
-    write(path, {**said, heard.song: heard.model_dump(exclude={"song"})})
-    return {}
+@app.put("/api/songs/{song}/full/{ident}")
+def full_heard(song: str, ident: str, heard: Heard):
+    option_of(song, ident)
+    full_songs.change(folder(song), ident, **heard.model_dump(exclude_unset=True))
+    return full_songs.state(folder(song))
+
+
+@app.delete("/api/songs/{song}/full/{ident}")
+def remove_full(song: str, ident: str):
+    option_of(song, ident)
+    full_songs.remove(folder(song), ident)
+    return full_songs.state(folder(song))
+
+
+@app.post("/api/songs/{song}/full/{ident}/{act}")
+def full_act(song: str, ident: str, act: Literal["stop", "again"]):
+    option_of(song, ident)
+    getattr(full_songs, act)(folder(song), ident)
+    return full_songs.state(folder(song))
+
+
+class Staff(BaseModel):
+    title: Label = ""
+
+
+@app.post("/api/songs/{song}/full-staff/{ident}")
+def full_staff(song: str, ident: str, data: Staff):
+    """An option's notes, words, chords and form on a staff, as a version of the song."""
+    option, (_, home) = option_of(song, ident), read(song)
+    score = staff(option, data.title or f"{home.title} ({option.id})")
+    render(score)
+    about = Meta(made=time.time(), version_of=meta(song).version_of or song)
+    return row(make(score, about))
 
 
 CHECK_NOTE = HOME / "sound-check.wav"
@@ -670,4 +719,6 @@ if __name__ == "__main__":
     import uvicorn
 
     INBOX.mkdir(parents=True, exist_ok=True)
+    if full_songs.pending() or flash.mark.exists():
+        full_songs.start()
     uvicorn.run(app, host="127.0.0.1", port=PORT, access_log=False)

@@ -25,6 +25,7 @@ The list is the common ground of MuseScore Studio 4's handbook, with its table o
 | **Find** a measure or section, any command; zoom | ⌘F, `?`, ⌘= ⌘- ⌘0 |
 | **Undo and redo** | ⌘Z ⇧⌘Z |
 | **Export** PDF, PNG, SVG, MusicXML, MIDI, WAV; one part alone | File menu |
+| **Full songs** sung and played by a model on this computer, made of each other's parts | Full songs under the staff; Pi writes them |
 | **Import** MusicXML and MIDI | All songs, or drop the file on the page |
 
 ## Not here

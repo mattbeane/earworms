@@ -40,9 +40,24 @@ A press sounds at once: recordings are decoded while the page opens, and each no
 
 **Voices** plays original takes and uses keys for written parts. **Keys** plays the current notation, including edits. **Both** lets you compare. Audio takes retain the original pitch and timing. Export MusicXML or MIDI for further editing.
 
-## Full songs (in progress)
+## Full songs
 
-`yolo.py` writes a song as a two-voice ABC score, one sung line and one instrument's answers, and has a model make a full song from it: ACE Music's API (15 cents a song, the key in `~/.config/earworms/ace-key`) or ACE Music Flash on this computer (`acemusic`). There is no button for it yet. `/bakeoff.html` plays songs from `.local/yolo` without saying which model made them. The API gets the score, words and style, never a recording.
+A song can grow into whole ones, sung and played, on this computer and for free. **Full songs**, under the staff, lists them as options A, B, C. Each is a strip of parts (A1, A2…): press one to hear the song from there. Yellow parts sing the song's own bars. The rest was written around them.
+
+Pi writes them. Open the song in Pi with the [Earworms plugin](https://github.com/mattbeane/earworms-roam) and press **Yolo**, with a word about the style if you have one. Three options come back. Say which parts you like ("the hook of A2, the bridge of C6, in B's style") and Pi scores them together as the next option, in one key and tempo. **Put on the staff** makes an option's notes, words and chords a version of the song, to edit.
+
+[ACE Music Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash) plays them. It is a program of its own, with its own license, and needs an Apple silicon Mac or a good graphics card, and about 13 GB of disk:
+
+```sh
+curl -fsSL https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/install.sh | sh
+~/.local/bin/acemusic setup
+~/.local/bin/acemusic download
+```
+
+- **It takes its time.** On an M1 Max a three-minute song takes 7 to 10 minutes, and options are made one after another. You can close the page meanwhile. Earworms starts Flash when it needs it and stops it five minutes after the last one.
+- **It follows the score, not the last performance.** A part taken from another option keeps its notes, words and chords; the band plays it anew. A riff the model made up is in no score: sing it in, or describe it.
+- **It holds one sung line and one answering instrument,** in one meter, in sixteenths. Stacked harmonies and triplets don't go in.
+- **It is checked.** Earworms listens for the song's own notes in the result. If they are no more there than by chance, it is played once more, and says so if the tune is still lost.
 
 ## How it listens
 

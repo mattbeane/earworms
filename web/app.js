@@ -4,6 +4,7 @@ import { commands, keyName, keyOf } from './commands.js';
 import { SOUND_NAMES } from './play.js';
 import * as sound from './audio.js';
 import { songsPanel } from './songs.js';
+import { fullPanel } from './full.js';
 import { parseLine, applyWords } from './line.js';
 const $ = (id) => document.getElementById(id),
   all = (s) => [...document.querySelectorAll(s)];
@@ -14,7 +15,7 @@ const query = new URLSearchParams(location.search);
 const song = query.get('song') || 'main';
 // Shown inside Pi: `app` for its Earworms app, `session` beside a conversation about this song.
 const inPi = query.get('in');
-const askPi = (earworms, id) => window.parent.postMessage({ earworms, song: id }, '*');
+const askPi = (earworms, id, steer) => window.parent.postMessage({ earworms, song: id, ...(steer && { steer }) }, '*');
 function goTo(id) {
   // A session is about one song: another one has a session of its own.
   if (inPi === 'session' && id !== song) askPi('work', id);
@@ -27,6 +28,7 @@ const name = (pitch, t = 0, spell = '') => E.name(pitch, fifthsAt(t), spell);
 const undo = [],
   redo = [];
 let score,
+  full,
   about = {},
   revision,
   selection,
@@ -845,6 +847,7 @@ $('withParts').onclick = async () => {
     if (auditioning) stop();
     const item = library.find((x) => x.audio === $('library').value);
     const tmp = { ...score, parts: [...score.parts, { ...item, clips: clipsOf(item) }] };
+    full?.hush();
     await sound.play({ score: tmp, mode: 'takes', muted, solo: null, loop });
     auditioning = true;
     $('withParts').textContent = 'Stop preview';
@@ -879,6 +882,7 @@ async function start(from) {
   try {
     // On from where it is; else from what is picked, else from the top.
     const now = running ? sound.position()?.tick : undefined;
+    full?.hush();
     await sound.play({ ...options(), from: from ?? now ?? selection?.from ?? 0 });
     playIcon(true);
   } catch (e) {
@@ -1614,6 +1618,7 @@ async function capture(action, file) {
       status('Waiting for microphone…', 'Allow microphone access to continue.');
       // A part is sung over the whole song, once through and at its own speed.
       const over = { ...options(), bars: undefined, order: undefined, speed: 1, metronome: kept.metronome || !score.parts.length };
+      full?.hush();
       file = await sound.record(over, bars, dictate, () => {
         phase = action;
         lastTick = -1;
@@ -1773,6 +1778,15 @@ $('keepVersion').onclick = async () => {
 if (inPi) window.parent.postMessage({ earworms: 'ready' }, '*');
 // Its answers come after the page is set up: the first song may be waiting.
 songsPanel({ request, goTo, askPi: inPi ? askPi : null, song, pause: stop });
+full = fullPanel({
+  request,
+  goTo,
+  askPi: inPi ? askPi : null,
+  song,
+  title: () => score?.title ?? '',
+  pause: stop,
+  error,
+});
 request('songs')
   .then((songs) =>
     choices(
