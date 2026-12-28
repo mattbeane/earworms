@@ -243,6 +243,8 @@ export function commands(ui) {
   add('Play', 'speed', 'Practice speed…', '', ui.speed, { on: () => true });
   add('Play', 'midi', 'Play notes in from a MIDI keyboard', '', ui.midi, { on: () => true, pressed: ui.midiOn, rule: true });
 
+  add('Play', 'check', 'Sound check: does it come late?', '', ui.check, { on: () => true });
+
   // ---- File
   add('File', 'new', 'New song', '', ui.newSong, { on: () => true });
   add('File', 'open', 'All songs, and import', 'mod+o', ui.songs, { on: () => true });

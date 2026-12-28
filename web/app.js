@@ -1052,6 +1052,7 @@ const ui = {
     $('speed').textContent = Math.round(speed * 100) + '%';
     again();
   },
+  check: () => (location.href = '/sound-check.html' + location.search),
   midi,
   midiOn: () => !!keysIn,
   keyboard: () => {

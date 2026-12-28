@@ -1,0 +1,44 @@
+.check {
+  max-width: 680px;
+  padding: 30px 0;
+}
+.check p {
+  font-size: 16px;
+  color: var(--soft);
+}
+.check ol {
+  list-style: none;
+  padding: 0;
+  margin: 24px 0;
+}
+.check li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.check .note {
+  background: var(--green);
+  color: white;
+  font-size: 22px;
+  width: 150px;
+  height: 64px;
+}
+.check .note:hover:not(:disabled) {
+  background: var(--green);
+}
+.check .note.flash {
+  background: var(--gold);
+}
+.check .says {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+.check .says button {
+  border: 1px solid var(--line);
+}
+.check .says [aria-pressed='true'] {
+  background: var(--teal);
+}

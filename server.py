@@ -594,6 +594,39 @@ async def draft_again(song: str, data: Again):
     return await run_in_threadpool(redraft, song, data)
 
 
+CHECK_NOTE = HOME / "sound-check.wav"
+
+
+@app.post("/api/sound-check/play")
+def sound_check_play():
+    """A note by the Mac itself, past the browser: whether a delay is the browser's or the speakers'."""
+    if not CHECK_NOTE.is_file():
+        t = np.arange(round(0.4 * RATE)) / RATE
+        save_wav(CHECK_NOTE, 0.5 * np.sin(2 * np.pi * 440 * t) * np.exp(-6 * t))
+    try:
+        subprocess.Popen(
+            ["afplay", str(CHECK_NOTE)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+    except OSError as e:
+        raise HTTPException(501, "This computer has no afplay.") from e
+    return {}
+
+
+@app.post("/api/sound-check")
+async def sound_check(request: Request):
+    """What a person heard on the sound check page, kept beside the songs for whoever looks into it."""
+    data = bytearray()
+    async for block in request.stream():
+        data.extend(block)
+        if len(data) > 20_000:
+            raise HTTPException(413)
+    try:
+        write(HOME / "sound-check.json", {"at": time.time(), **json.loads(bytes(data))})
+    except (ValueError, TypeError) as e:
+        raise HTTPException(422) from e
+    return {}
+
+
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True))
 if __name__ == "__main__":
     import uvicorn

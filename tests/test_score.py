@@ -569,3 +569,10 @@ def test_any_edit_is_a_song(seed):
                 render(score)
         except Exception as e:
             raise AssertionError(f"{each['did']}\n{json.dumps(each['score'])}") from e
+
+
+def test_the_sound_check_keeps_what_was_heard(client, tmp_path):
+    said = {"said": {"A": {"heard": "late"}}, "browser": "x"}
+    assert client.post("/api/sound-check", json=said).status_code == 200
+    assert json.loads((tmp_path / "sound-check.json").read_text())["said"] == said["said"]
+    assert client.post("/api/sound-check", content=b"[").status_code == 422
