@@ -36,6 +36,8 @@ Use the clef menu under each voice to switch between automatic, treble, bass, al
 
 Edit the title and voice names in place. Space toggles playback. Use M to mute and S to solo. Undo and redo apply to this browser session.
 
+A press sounds at once: recordings are decoded while the page opens, and each note is struck just before it is due. A press beside a note is meant for it, within about a dozen pixels; the one it would pick lights up under the pointer.
+
 **Voices** plays original takes and uses keys for written parts. **Keys** plays the current notation, including edits. **Both** lets you compare. Audio takes retain the original pitch and timing. Export MusicXML or MIDI for further editing.
 
 ## How it listens

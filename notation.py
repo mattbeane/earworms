@@ -1129,8 +1129,8 @@ def render(score):
     broken = any(s.line for s in score.signs)
     tk.setOptions(
         {
-            # A longer song wraps into lines of about four bars.
-            "pageWidth": 2600 if long else 1540,
+            # A longer song wraps into lines of about three bars, so that its notes are large enough to take hold of.
+            "pageWidth": 1900 if long else 1540,
             "pageHeight": 12000 if long else 18000,
             "pageMarginLeft": 32,
             "pageMarginRight": 32,

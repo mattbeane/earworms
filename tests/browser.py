@@ -329,6 +329,74 @@ def test_notation(page, path, url):
     page.screenshot(path=os.environ.get("EARWORMS_SHOT", str(path / "long.png")) + ".notation.png")
 
 
+HEARD = """(() => {
+  const start = AudioBufferSourceNode.prototype.start;
+  window.heard = [];
+  AudioBufferSourceNode.prototype.start = function (when = 0, ...rest) {
+    const { context } = this;
+    heard.push({ at: performance.now() + Math.max(0, when - context.currentTime) * 1000, state: context.state });
+    return start.call(this, when, ...rest);
+  };
+  for (const kind of ['pointerdown', 'keydown'])
+    addEventListener(kind, () => (window.pressed = performance.now()), true);
+})()"""
+
+
+def test_sounds_at_once(page, path, url):
+    """A press sounds within a few hundredths of a second, in a long song too, and beside a note as well as on it."""
+    notes = [
+        {"pitch": 45 + (i * 5) % 14, "start": i, "length": 1, "word": "la"}
+        for i in range(16 * 40)
+        if i % 16 not in (7, 9)
+    ]
+    song = {
+        "title": "Long",
+        "bpm": 90,
+        "bars": 40,
+        "parts": [{"name": v, "notes": notes} for v in ("One", "Two", "Three")],
+    }
+    ask = {"X-Earworms": "local", "Content-Type": "application/json"}
+    with urllib.request.urlopen(urllib.request.Request(url + "/api/songs", b"{}", ask)) as answer:
+        made = json.load(answer)["song"]
+    with urllib.request.urlopen(f"{url}/api/revision?song={made}") as answer:
+        revision = json.load(answer)
+    body = json.dumps({"revision": revision, "score": song}).encode()
+    urllib.request.urlopen(
+        urllib.request.Request(f"{url}/api/score?song={made}", body, ask, method="PUT")
+    ).close()
+    page.add_init_script(HEARD)
+    page.goto(f"{url}/?song={made}")
+    page.wait_for_selector("#staff .note")
+    page.wait_for_timeout(500)
+
+    def lag(press, most):
+        page.evaluate("heard.length = 0")
+        press()
+        for _ in range(60):
+            if page.evaluate("heard.length"):
+                break
+            page.wait_for_timeout(25)
+        first = page.evaluate("heard.length ? heard[0].at - pressed : null")
+        assert first is not None and first < most, first
+        page.wait_for_timeout(120)
+        return round(first)
+
+    lags = []
+    # The very first press wakes the sound; those after it have it awake.
+    for i, (dx, dy) in enumerate([(0, 0), (0, 0), (0, 9), (0, -9), (-7, 0), (6, 6)]):
+        x, y = center(page.locator('.note[data-part="0"][data-start="8"] .notehead').first)
+        lags.append(lag(lambda x=x + dx, y=y + dy: page.mouse.click(x, y), 60 if i else 350))
+        expect(page.locator("#selection")).to_contain_text("1 · 3")
+        page.keyboard.press("Escape")
+    page.click('[data-mode="notes"]')
+    lags.append(lag(lambda: page.click("#play"), 120))
+    page.wait_for_selector("#staff .lit")
+    page.click("#play")
+    lags.append(lag(lambda: page.keyboard.press("Space"), 120))
+    page.keyboard.press("Space")
+    print("Milliseconds from a press to its sound:", lags)
+
+
 def test_longer(page, path, url):
     """A new song, four bars long: notes in a later bar, a drag into another, a take of the whole length, the first untouched."""
     page.set_viewport_size({"width": 1280, "height": 900})
@@ -443,7 +511,7 @@ def test_longer(page, path, url):
     page.fill("#scrapLine", "Peas are the couch of the garden")
     page.keyboard.press("Enter")
     expect(page.locator("#songList")).to_contain_text("Peas are the couch")
-    assert page.locator("#songList li").count() == 5
+    assert page.locator("#songList li").count() == 6
     assert page.locator("text=Work on it with Pi").count() == 0
     page.screenshot(path=os.environ.get("EARWORMS_SHOT", str(path / "long.png")) + ".songs.png")
     page.click("#closeSongs")
@@ -470,6 +538,7 @@ def exercise(path, url):
             page.click("#writeAdd")
             page.wait_for_selector(".notehead")
             test_notation(page, path, url)
+            test_sounds_at_once(page, path, url)
             assert not errors, errors
             return
         browser = pw.chromium.launch(
@@ -531,6 +600,7 @@ def exercise(path, url):
         page.set_viewport_size({"width": 390, "height": 780})
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
         test_notation(page, path, url)
+        test_sounds_at_once(page, path, url)
         page.goto(url + "/?song=main")
         page.wait_for_selector("#staff .note")
         test_longer(page, path, url)

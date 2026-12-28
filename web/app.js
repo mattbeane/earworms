@@ -107,6 +107,7 @@ function paint(data) {
   hidePreview();
   ({ revision, score } = data);
   about = data.about;
+  sound.preload(score);
   $('staff').innerHTML = data.svg;
   if (!score.parts.length)
     $('staff').textContent = 'Record a part or choose Write to add a blank staff.';
@@ -148,7 +149,7 @@ function paint(data) {
     '--staffwidth',
     Math.max(
       268,
-      Math.round(width * (score.bars > 1 ? 0.28 : matchMedia('(max-width:600px)').matches ? 0.43 : 0.52)),
+      Math.round(width * (score.bars > 1 ? 0.38 : matchMedia('(max-width:600px)').matches ? 0.43 : 0.52)),
     ) *
       (kept.zoom || 1) +
       'px',
@@ -425,7 +426,7 @@ const timesOf = (p, grid) =>
     .flatMap((from, b, list) => slots({ from, to: list[b + 1] ?? total() }, grid, score.parts[p].tuplets));
 function heard(sel = selection) {
   const [n] = sel ? E.notesIn(score, sel) : [];
-  if (n && !running) sound.unlock().then(() => sound.ping(n.pitch, score.parts[sel.p].sound));
+  if (n && !running) sound.ping(n.pitch, score.parts[sel.p].sound);
   return true;
 }
 function tune(delta) {
@@ -600,9 +601,39 @@ function staffAt(x, y, part) {
 
 // A note written at a place, over what is there; the next one goes after it.
 function write(at, pitch) {
-  sound.unlock().then(() => running || sound.ping(pitch, score.parts[at.p].sound));
+  if (!running) sound.ping(pitch, score.parts[at.p].sound);
   selection = at;
   return act(E.written, [{ pitch, start: 0, length: entry, word: '' }]);
+}
+// The note or rest a press is for: the one under it, else the nearest within reach. A notehead is a few pixels wide, and a
+// press beside it is meant for it. A note is sooner meant than a rest.
+let spots = null;
+function signNear(e) {
+  const on = e.target.closest?.('.note');
+  if (on) return on;
+  if (e.target === handle || e.target.closest?.('.clef,.keySig,.meterSig,input')) return null;
+  const box = $('staff').getBoundingClientRect();
+  // Where the signs are is asked of the page once for each engraving and size.
+  if (spots?.svg !== $('staff').firstChild || spots.width !== box.width) {
+    spots = { svg: $('staff').firstChild, width: box.width, all: [] };
+    for (const sign of all('#staff .note[data-start], #staff .rest[data-start]')) {
+      const r = (sign.querySelector('.notehead') || sign.querySelector('use') || sign).getBoundingClientRect();
+      const rest = sign.matches('.rest');
+      spots.all.push({ sign, rest, left: r.left - box.left, right: r.right - box.left, top: r.top - box.top, bottom: r.bottom - box.top });
+    }
+  }
+  const x = e.clientX - box.left,
+    y = e.clientY - box.top,
+    reach = e.pointerType === 'touch' ? 20 : 11;
+  let best = null;
+  for (const s of spots.all) {
+    // Up and down there is nothing else to hit: reach further there.
+    const dx = Math.max(s.left - x, 0, x - s.right),
+      dy = Math.max(s.top - y, 0, y - s.bottom) / 1.6;
+    const away = Math.hypot(dx, dy) + (s.rest ? 4 : 0);
+    if (away <= reach && (!best || away < best.away)) best = { sign: s.sign, away };
+  }
+  return best?.sign ?? e.target.closest?.('.rest') ?? null;
 }
 const pressedOf = (sign) => {
   const p = +sign.dataset.part,
@@ -634,7 +665,7 @@ $('scroll').onpointerdown = (e) => {
     return run(e.target.closest('.keySig') ? 'key' : 'meter');
   }
   const byHandle = e.target === handle,
-    sign = e.target.closest('.note,.rest');
+    sign = pencil ? e.target.closest('.note,.rest') : signNear(e);
   e.preventDefault();
   document.activeElement.blur();
   hidePreview();
@@ -661,10 +692,11 @@ $('scroll').onpointerdown = (e) => {
       pressed.from >= selection.from &&
       pressed.to <= selection.to &&
       E.notesIn(score, selection).length > 1;
+    // Heard first: everything else can wait a few thousandths of a second.
+    if (n) heard(pressed);
     if (!several) selection = pressed;
     inspect();
     if (!n) return;
-    heard(pressed);
     // A note tied over a barline moves by its first notehead's bar.
     const lead = several ? n : E.notesIn(score, selection)[0];
     drag = { ...origin, sel: selection, grid: gridOf(staffOf(pressed.p, E.barOf(score, lead.start))), lead, p: pressed.p, by: 0, start: lead.start };
@@ -690,9 +722,19 @@ function timeAt(e, p, ends = false) {
   return closest(ends ? [...times.slice(1), grid.to] : times, grid.x, e.clientX);
 }
 
+let hovered = null;
 $('scroll').onpointermove = (e) => {
   if (!drag) {
-    if (busy || !pencil || e.pointerType === 'touch') return hidePreview();
+    if (busy || e.pointerType === 'touch') return hidePreview();
+    // Which one a press would be for.
+    const near = pencil ? null : signNear(e);
+    if (near !== hovered) {
+      hovered?.classList.remove('near');
+      near?.classList.add('near');
+      hovered = near;
+      $('scroll').classList.toggle('on-sign', !!near);
+    }
+    if (!pencil) return hidePreview();
     const pos = insertion(e);
     if (pos) preview(pos.grid, pos.start, pos.pitch, beatName(pos.start) + ' · ' + name(pos.pitch, pos.start) + ' · ' + duration(entry));
     else hidePreview();
@@ -776,7 +818,7 @@ $('scroll').onpointerleave = () => {
 };
 // A double click on a measure picks it in every voice.
 $('scroll').ondblclick = (e) => {
-  if (e.target.closest('.note,.rest') || pencil) return;
+  if (pencil || signNear(e)) return;
   const under = barUnder(e);
   if (!under) return;
   selection = E.pickBars(score, 0, score.parts.length - 1, ...E.barsOf(score, under));
@@ -1111,7 +1153,7 @@ document.addEventListener('pointerdown', (e) => {
 $('scroll').oncontextmenu = (e) => {
   if (busy || !score.parts.length) return;
   e.preventDefault();
-  const sign = e.target.closest('.note,.rest'),
+  const sign = signNear(e),
     pressed = sign ? pressedOf(sign)[0] : barUnder(e);
   if (!pressed) return;
   // On what is picked the menu is for all of it.
@@ -1254,7 +1296,7 @@ function mixer() {
     pick.value = part.sound || 'tine';
     pick.onchange = () => {
       set({ sound: pick.value });
-      sound.unlock().then(() => running || sound.ping(part.notes[0]?.pitch ?? 60, pick.value));
+      if (!running) sound.ping(part.notes[0]?.pitch ?? 60, pick.value);
     };
     const slider = (field, min, max, value, label) => {
       const input = el('input', { type: 'range', min, max, step: 0.05, value, ariaLabel: label + ' of ' + part.name });
@@ -1279,7 +1321,7 @@ function mixer() {
 }
 // A note played on the screen's keyboard or a MIDI one goes where the next note does; with more held, into its chord.
 function played(pitch, more) {
-  sound.unlock().then(() => running || sound.ping(pitch, score.parts[selection?.p ?? 0]?.sound));
+  if (!running) sound.ping(pitch, score.parts[selection?.p ?? 0]?.sound);
   if (!score.parts.length || busy) return;
   selection ??= { p: 0, from: 0, to: entry };
   if (more) {

@@ -386,8 +386,7 @@ aside {
 .track .clef-select:hover {
   background: var(--teal);
 }
-#staff .note:hover,
-#staff .rest:hover,
+#staff .near,
 #staff .sel {
   color: var(--red);
   fill: currentColor;
@@ -1296,4 +1295,8 @@ body.dropping {
   #staff .system {
     break-inside: avoid;
   }
+}
+
+.on-sign {
+  cursor: pointer;
 }
